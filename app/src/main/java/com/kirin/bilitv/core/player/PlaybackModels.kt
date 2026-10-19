@@ -16,6 +16,8 @@ data class PlaybackRequest(
   val forceStartPosition: Boolean = false,
   val historyPage: Int = 0,
   val advanceToNextHistoryEpisode: Boolean = false,
+  val episodeId: Long = 0L,
+  val seasonId: Long = 0L,
 ) : java.io.Serializable
 
 data class PlaybackInfo(
@@ -47,6 +49,14 @@ data class PlaybackVideoMetadata(
   val danmakuCount: Int,
   val pubdate: Long,
   val pages: List<PlaybackEpisode>,
+  val description: String = "",
+  val coverUrl: String = "",
+  val likeCount: Int = 0,
+  val coinCount: Int = 0,
+  val favoriteCount: Int = 0,
+  val followerCount: Int? = null,
+  val durationSeconds: Int = 0,
+  val collection: List<com.kirin.bilitv.core.model.VideoSummary> = emptyList(),
 )
 
 data class PlaybackEpisode(
@@ -54,6 +64,11 @@ data class PlaybackEpisode(
   val page: Int,
   val title: String,
   val durationSeconds: Int,
+  val bvid: String = "",
+  val aid: Long = 0L,
+  val episodeId: Long = 0L,
+  /** Still for the episode card: the page's first frame, or the episode cover for bangumi. */
+  val cover: String = "",
 )
 
 data class PlaybackTrack(
@@ -87,4 +102,32 @@ internal fun PlaybackTrack.manifestBaseUrls(): List<String> =
 data class PlaybackSegmentBase(
   val initializationRange: String,
   val indexRange: String,
+)
+
+fun PlaybackRequest.withEpisode(episode: PlaybackEpisode): PlaybackRequest = copy(
+  bvid = episode.bvid.ifBlank { bvid },
+  aid = episode.aid.takeIf { it > 0 } ?: aid,
+  cid = episode.cid,
+  episodeId = episode.episodeId,
+  title = if (episode.episodeId > 0) episode.title else title,
+  startPositionMs = 0L,
+  forceStartPosition = true,
+  historyPage = episode.page,
+  advanceToNextHistoryEpisode = false,
+)
+
+/** Episode as a video card: its first frame (or the video cover) with a "P1"-style meta line. */
+fun PlaybackEpisode.toCardSummary(
+  fallbackBvid: String,
+  fallbackTitle: String,
+  fallbackPic: String,
+  pageLabel: String,
+  badge: String,
+): com.kirin.bilitv.core.model.VideoSummary = com.kirin.bilitv.core.model.VideoSummary(
+  bvid = bvid.ifBlank { fallbackBvid },
+  title = title.ifBlank { fallbackTitle },
+  pic = cover.ifBlank { fallbackPic },
+  ownerName = pageLabel.format(page),
+  ownerFace = "", ownerMid = 0, view = 0, danmaku = 0,
+  duration = durationSeconds, pubdate = 0, badge = badge, cid = cid,
 )

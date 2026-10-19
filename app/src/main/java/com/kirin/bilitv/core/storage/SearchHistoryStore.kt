@@ -1,6 +1,8 @@
 package com.kirin.bilitv.core.storage
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.flow.Flow
@@ -9,10 +11,12 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
-class SearchHistoryStore(private val context: Context) {
+class SearchHistoryStore(private val dataStore: DataStore<Preferences>) {
+  constructor(context: Context) : this(context.biliDataStore)
+
   private val stringListSerializer = ListSerializer(String.serializer())
 
-  val history: Flow<List<String>> = context.biliDataStore.data.map { preferences ->
+  val history: Flow<List<String>> = dataStore.data.map { preferences ->
     preferences[Keys.SearchHistory]
       ?.let(::decodeHistory)
       ?: emptyList()
@@ -22,7 +26,7 @@ class SearchHistoryStore(private val context: Context) {
     val normalized = query.trim()
     if (normalized.isBlank()) return
 
-    context.biliDataStore.edit { preferences ->
+    dataStore.edit { preferences ->
       val current = preferences[Keys.SearchHistory]
         ?.let(::decodeHistory)
         .orEmpty()
@@ -34,7 +38,7 @@ class SearchHistoryStore(private val context: Context) {
   }
 
   suspend fun clear() {
-    context.biliDataStore.edit { preferences ->
+    dataStore.edit { preferences ->
       preferences.remove(Keys.SearchHistory)
     }
   }

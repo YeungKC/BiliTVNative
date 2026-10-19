@@ -94,12 +94,9 @@ internal fun TouchVideoGrid(
   BoxWithConstraints(modifier = modifier.fillMaxSize()) {
     val columns = touchVideoGridColumns(maxWidth)
     val rowCount = (videos.size + columns - 1) / columns
-    val firstVisibleIndex = listState.firstVisibleItemIndex * columns
-
     VideoThumbnailPrefetcher(
       videos = videos,
-      focusedIndex = firstVisibleIndex.coerceIn(0, (videos.size - 1).coerceAtLeast(0)),
-      enabled = true,
+      focusedIndex = { (listState.firstVisibleItemIndex * columns).coerceIn(0, (videos.size - 1).coerceAtLeast(0)) },
     )
 
     LaunchedEffect(listState, videos.size, rowCount) {

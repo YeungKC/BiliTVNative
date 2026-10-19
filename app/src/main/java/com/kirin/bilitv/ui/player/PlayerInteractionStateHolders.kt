@@ -5,13 +5,13 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 
 internal class PlayerOverlayFocusStateHolder {
-  val progressFocusedState = mutableStateOf(false)
-  val focusedControlState = mutableStateOf(PlayerControl.Episodes)
+  val progressFocusedState = mutableStateOf(true)
+  val focusedControlState = mutableStateOf(PlayerControl.PlayPause)
   val focusedPanelIndexState = mutableIntStateOf(0)
 
   fun resetPrimaryControlFocus() {
-    focusedControlState.value = PlayerControl.Episodes
-    progressFocusedState.value = false
+    focusedControlState.value = PlayerControl.PlayPause
+    progressFocusedState.value = true
   }
 
   fun clearProgressFocus() {
@@ -22,8 +22,17 @@ internal class PlayerOverlayFocusStateHolder {
     progressFocusedState.value = true
   }
 
+  /** Two rows: the timeline and the control bar. Down enters the bar on the last control used. */
+  fun moveVerticalFocus(delta: Int) {
+    if (progressFocusedState.value) {
+      if (delta > 0) clearProgressFocus()
+    } else if (delta < 0) {
+      focusProgress()
+    }
+  }
+
   fun moveFocusedControl(delta: Int) {
-    val controls = PlayerControl.entries
+    val controls = PlayerControl.bar
     val next = (controls.indexOf(focusedControlState.value) + delta).coerceIn(0, controls.lastIndex)
     focusedControlState.value = controls[next]
     clearProgressFocus()

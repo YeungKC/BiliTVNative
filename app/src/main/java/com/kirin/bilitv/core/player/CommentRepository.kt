@@ -89,6 +89,14 @@ internal class CommentRepository(
       likeCount = BiliNumberParser.toInt(this["like"]),
       replyCount = int("rcount"),
       ctime = long("ctime"),
+      pictures = (content?.get("pictures") as? JsonArray).orEmpty().mapNotNull {
+        it.asObjectOrNull()?.string("img_src")?.takeIf(String::isNotBlank)
+      },
+      references = (content?.get("jump_url") as? JsonObject).orEmpty().mapNotNull { (url, value) ->
+        if (!url.startsWith("BV") && !url.startsWith("https://www.bilibili.com/video/") && !url.startsWith("https://b23.tv/")) return@mapNotNull null
+        url to value.asObjectOrNull()?.string("title").orEmpty().ifBlank { url }
+      }.toMap(),
+      replies = (this["replies"] as? JsonArray).orEmpty().mapNotNull { it.asObjectOrNull()?.toPlayerComment() },
     )
   }
 

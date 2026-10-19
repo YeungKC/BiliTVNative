@@ -40,8 +40,14 @@ internal fun VideoshotData.previewSpriteUrls(
     .distinct()
 }
 
+// Hardware bitmaps live in GPU memory, so the multi-megabyte sprite is not uploaded on the first preview frame.
 internal fun ByteArray.decodeImageBitmapOrNull(): ImageBitmap? {
-  return BitmapFactory.decodeByteArray(this, 0, size)?.asImageBitmap()
+  val options = BitmapFactory.Options().apply {
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+      inPreferredConfig = android.graphics.Bitmap.Config.HARDWARE
+    }
+  }
+  return BitmapFactory.decodeByteArray(this, 0, size, options)?.asImageBitmap()
 }
 
 internal fun Map<String, ImageBitmap>.withBoundedSprite(

@@ -1,6 +1,8 @@
 package com.kirin.bilitv.core.storage
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -22,8 +24,10 @@ data class UserSession(
     get() = !sessData.isNullOrBlank()
 }
 
-class SessionStore(private val context: Context) {
-  val session: Flow<UserSession> = context.biliDataStore.data.map { preferences ->
+class SessionStore(private val dataStore: DataStore<Preferences>) {
+  constructor(context: Context) : this(context.biliDataStore)
+
+  val session: Flow<UserSession> = dataStore.data.map { preferences ->
     UserSession(
       sessData = preferences[Keys.SessData],
       biliJct = preferences[Keys.BiliJct],
@@ -36,24 +40,24 @@ class SessionStore(private val context: Context) {
     )
   }
 
-  val sessData: Flow<String?> = context.biliDataStore.data.map { preferences ->
+  val sessData: Flow<String?> = dataStore.data.map { preferences ->
     preferences[Keys.SessData]
   }
 
-  val biliJct: Flow<String?> = context.biliDataStore.data.map { preferences ->
+  val biliJct: Flow<String?> = dataStore.data.map { preferences ->
     preferences[Keys.BiliJct]
   }
 
-  val buvid3: Flow<String?> = context.biliDataStore.data.map { preferences ->
+  val buvid3: Flow<String?> = dataStore.data.map { preferences ->
     preferences[Keys.Buvid3]
   }
 
-  val buvid4: Flow<String?> = context.biliDataStore.data.map { preferences ->
+  val buvid4: Flow<String?> = dataStore.data.map { preferences ->
     preferences[Keys.Buvid4]
   }
 
   suspend fun saveSession(sessData: String?, biliJct: String?) {
-    context.biliDataStore.edit { preferences ->
+    dataStore.edit { preferences ->
       if (sessData.isNullOrBlank()) {
         preferences.remove(Keys.SessData)
       } else {
@@ -69,7 +73,7 @@ class SessionStore(private val context: Context) {
   }
 
   suspend fun saveDeviceCookies(buvid3: String?, buvid4: String?) {
-    context.biliDataStore.edit { preferences ->
+    dataStore.edit { preferences ->
       if (buvid3.isNullOrBlank()) {
         preferences.remove(Keys.Buvid3)
       } else {
@@ -85,7 +89,7 @@ class SessionStore(private val context: Context) {
   }
 
   suspend fun saveUserProfile(mid: Long?, face: String?, uname: String?, isVip: Boolean) {
-    context.biliDataStore.edit { preferences ->
+    dataStore.edit { preferences ->
       if (mid == null || mid <= 0L) {
         preferences.remove(Keys.Mid)
       } else {
@@ -109,7 +113,7 @@ class SessionStore(private val context: Context) {
   }
 
   suspend fun clearSession() {
-    context.biliDataStore.edit { preferences ->
+    dataStore.edit { preferences ->
       preferences.remove(Keys.SessData)
       preferences.remove(Keys.BiliJct)
       preferences.remove(Keys.Buvid3)

@@ -1,8 +1,10 @@
 package com.kirin.bilitv
 
 import android.graphics.Color
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -10,14 +12,40 @@ import androidx.activity.compose.setContent
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
 import com.kirin.bilitv.ui.shell.BiliTvApp
 import com.kirin.bilitv.ui.theme.BiliTvTheme
+import com.kirin.bilitv.core.home.HomeChannelLink
+import com.kirin.bilitv.core.home.HomeChannelsJobService
+import com.kirin.bilitv.core.home.parseHomeChannelLink
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+  private var pendingHomeChannelLink by mutableStateOf<HomeChannelLink?>(null)
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    if (savedInstanceState == null) {
+      pendingHomeChannelLink = intent.parseHomeChannelLink()
+    }
     configureImmersiveWindow()
     val appContainer = (application as BiliTvApplication).appContainer
+    HomeChannelsJobService.schedule(this)
+    if (savedInstanceState == null) {
+      lifecycleScope.launch {
+        try {
+          appContainer.homeChannels.refresh()
+        } catch (error: CancellationException) {
+          throw error
+        } catch (_: Exception) {
+          Log.w("HomeChannels", "Channel refresh failed; retaining published programs")
+        }
+      }
+    }
     setContent {
       BiliTvTheme {
         BiliTvApp(
@@ -31,9 +59,23 @@ class MainActivity : ComponentActivity() {
           appCacheManager = appContainer.appCacheManager,
           searchHistoryStore = appContainer.searchHistoryStore,
           sessionStore = appContainer.sessionStore,
+          homeChannelLink = pendingHomeChannelLink,
+          onHomeChannelLinkConsumed = ::consumeHomeChannelLink,
+          homeChannels = appContainer.homeChannels,
         )
       }
     }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    pendingHomeChannelLink = intent.parseHomeChannelLink()
+  }
+
+  private fun consumeHomeChannelLink() {
+    pendingHomeChannelLink = null
+    intent.data = null
   }
 
   override fun onResume() {
@@ -74,4 +116,5 @@ class MainActivity : ComponentActivity() {
       hide(WindowInsetsCompat.Type.systemBars())
     }
   }
+
 }

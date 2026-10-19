@@ -1,9 +1,11 @@
 package com.kirin.bilitv.core.player
 
+import com.kirin.bilitv.core.storage.PlaybackHostSpeedStore
 import android.util.Log
 import com.kirin.bilitv.core.auth.WbiKeyRepository
 import com.kirin.bilitv.core.auth.WbiSigner
 import com.kirin.bilitv.core.network.BiliApiClient
+import com.kirin.bilitv.core.network.BiliHeaders
 import com.kirin.bilitv.core.network.BiliApiEndpoints
 import com.kirin.bilitv.core.network.BiliNumberParser
 import com.kirin.bilitv.core.network.asObjectOrNull
@@ -28,7 +30,10 @@ class PlaybackRepository(
   private val sessionStore: SessionStore,
   private val codecCapabilityProbe: CodecCapabilityProbe,
   private val progressStore: PlaybackProgressStore,
+  private val hostSpeedStore: PlaybackHostSpeedStore? = null,
 ) {
+  val hostRanking = PlaybackHostRanking()
+  private var hostSpeedsRestored = false
   private val videoshotRepository = VideoshotRepository(
     apiClient = apiClient,
     sessionStore = sessionStore,
@@ -43,11 +48,17 @@ class PlaybackRepository(
   )
   private val airJumpRepository = AirJumpRepository(apiClient)
 
+  private val seasonRepository = com.kirin.bilitv.core.network.SeasonRepository(apiClient, sessionStore)
+
   suspend fun getPlaybackInfo(
     request: PlaybackRequest,
     codecPreference: PlaybackCodecPreference,
     qualityPreference: PlaybackQualityPreference,
   ): PlaybackInfo {
+    if (!hostSpeedsRestored) {
+      hostSpeedsRestored = true
+      hostSpeedStore?.let { store -> runCatching { hostRanking.restore(store.load()) } }
+    }
     val sessData = sessionStore.sessData.first()
     val biliJct = sessionStore.biliJct.first()
     val codecCapability = codecCapabilityProbe.probe()
@@ -72,7 +83,8 @@ class PlaybackRepository(
       "fnval" to fnval.toString(),
       "fourk" to "1",
     )
-    val keys = wbiKeyRepository.ensureKeys(sessData)
+    if (request.episodeId > 0) params["ep_id"] = request.episodeId.toString()
+    val keys = if (request.episodeId > 0) null else wbiKeyRepository.ensureKeys(sessData)
     val signedParams = if (keys != null) {
       wbiSigner.sign(params, keys.imgKey, keys.subKey)
     } else {
@@ -81,18 +93,33 @@ class PlaybackRepository(
 
     val headers = BiliPlaybackHeaders(sessData = sessData, biliJct = biliJct)
     val root = apiClient.getJsonWithHeaders(
-      url = BiliApiEndpoints.PlayUrl,
+      url = if (request.episodeId > 0) BiliApiEndpoints.SeasonPlayUrl else BiliApiEndpoints.PlayUrl,
       params = signedParams,
       headers = headers.asMap(),
     ).rootObject()
+    if (root.int("code") == PlayUrlNotFoundCode && request.episodeId == 0L) {
+      val episodeId = resolveRedirectEpisodeId(request.bvid)
+      if (episodeId > 0L) {
+        return getPlaybackInfo(request.copy(episodeId = episodeId), codecPreference, qualityPreference)
+      }
+    }
     root.requireBiliCodeOk("playurl")
     return parsePlaybackInfo(
       request = request,
       headers = headers,
-      data = root.obj("data") ?: JsonObject(emptyMap()),
+      data = if (request.episodeId > 0) root.obj("result") ?: root.obj("data") ?: JsonObject(emptyMap())
+        else root.obj("data") ?: JsonObject(emptyMap()),
       requestedQualityId = requestedQualityId,
       codecPreference = effectiveCodecPreference,
       codecCapability = codecCapability,
+    )
+  }
+
+  private suspend fun resolveRedirectEpisodeId(bvid: String): Long {
+    if (bvid.isBlank()) return 0L
+    val root = apiClient.getJson(url = BiliApiEndpoints.View, params = mapOf("bvid" to bvid)).rootObject()
+    return com.kirin.bilitv.core.network.VideoSummaryMappers.episodeIdFromRedirect(
+      root.obj("data")?.string("redirect_url").orEmpty(),
     )
   }
 
@@ -113,14 +140,25 @@ class PlaybackRepository(
         ?.long("cid") ?: 0L)
   }
 
-  suspend fun getVideoMetadata(request: PlaybackRequest): PlaybackVideoMetadata {
-    val root = apiClient.getJson(
-      url = BiliApiEndpoints.View,
-      params = mapOf("bvid" to request.bvid),
-    ).rootObject()
+  suspend fun resolveCommentVideo(url: String): String? = apiClient.resolveCommentVideo(url)
+
+  suspend fun getVideoMetadata(request: PlaybackRequest, includeOwnerStatistics: Boolean = false): PlaybackVideoMetadata {
+    if (request.episodeId > 0 || request.seasonId > 0) return seasonRepository.getMetadata(request)
+    val params = mapOf("bvid" to request.bvid)
+    val root = if (includeOwnerStatistics) {
+      val session = sessionStore.session.first()
+      val keys = wbiKeyRepository.ensureKeys(session.sessData)
+      apiClient.getJsonWithHeaders(BiliApiEndpoints.ViewDetail,
+        if (keys == null) params else wbiSigner.sign(params, keys.imgKey, keys.subKey),
+        buildMap {
+          put("User-Agent", BiliHeaders.UserAgent)
+          BiliHeaders.cookie(session.sessData, session.biliJct, session.buvid3, session.buvid4, session.mid)?.let { put("Cookie", it) }
+        }).rootObject()
+    } else apiClient.getJson(BiliApiEndpoints.View, params).rootObject()
     root.requireBiliCodeOk("view metadata")
 
-    val data = root.obj("data") ?: JsonObject(emptyMap())
+    val payload = root.obj("data") ?: JsonObject(emptyMap())
+    val data = if (includeOwnerStatistics) payload.obj("View") ?: error("Video details unavailable") else payload
     val owner = data.obj("owner")
     val stat = data.obj("stat")
     val pages = (data["pages"] as? JsonArray)
@@ -131,6 +169,7 @@ class PlaybackRepository(
           page = page.int("page"),
           title = page.string("part").ifBlank { page.string("page_part") },
           durationSeconds = BiliNumberParser.parseDuration(page["duration"]),
+          cover = com.kirin.bilitv.core.network.VideoSummaryMappers.fixPicUrl(page.string("first_frame")),
         )
       }
       ?.filter { episode -> episode.cid > 0L }
@@ -151,6 +190,26 @@ class PlaybackRepository(
       danmakuCount = BiliNumberParser.toInt(stat?.get("danmaku")),
       pubdate = data.long("pubdate"),
       pages = pages,
+      description = data.string("desc"),
+      coverUrl = data.string("pic"),
+      likeCount = BiliNumberParser.toInt(stat?.get("like")),
+      coinCount = BiliNumberParser.toInt(stat?.get("coin")),
+      favoriteCount = BiliNumberParser.toInt(stat?.get("favorite")),
+      followerCount = payload.obj("Card")?.get("follower")?.let { BiliNumberParser.toInt(it) },
+      durationSeconds = BiliNumberParser.parseDuration(data["duration"]),
+      collection = (data.obj("ugc_season")?.get("sections") as? JsonArray).orEmpty().flatMap { section ->
+        (section.asObjectOrNull()?.get("episodes") as? JsonArray).orEmpty().mapNotNull { element ->
+          val episode = element.asObjectOrNull() ?: return@mapNotNull null
+          val arc = episode.obj("arc") ?: return@mapNotNull null
+          val bvid = episode.string("bvid").ifBlank { arc.string("bvid") }
+          if (bvid.isBlank()) return@mapNotNull null
+          com.kirin.bilitv.core.model.VideoSummary(bvid, arc.string("title").ifBlank { episode.string("title") },
+            arc.string("pic"), owner?.string("name").orEmpty(), owner?.string("face").orEmpty(),
+            owner?.long("mid") ?: 0, BiliNumberParser.toInt(arc.obj("stat")?.get("view")),
+            BiliNumberParser.toInt(arc.obj("stat")?.get("danmaku")), arc.int("duration"), arc.long("pubdate"), "",
+            cid = episode.long("cid"))
+        }
+      }.distinctBy { it.bvid },
     )
   }
 
@@ -215,6 +274,8 @@ class PlaybackRepository(
       positionMs = positionMs,
       durationMs = durationMs,
     )
+    // Same checkpoints as progress (pause, exit): the speeds learned during this playback.
+    hostSpeedStore?.save(hostRanking.snapshot())
   }
 
   suspend fun reportProgress(
@@ -290,8 +351,8 @@ class PlaybackRepository(
       durationMs = (dash?.long("duration") ?: 0L) * 1000L,
       qualities = qualities,
       selectedQuality = selectedQuality,
-      videoTracks = selectedQualityTracks,
-      audioTracks = audioTracks.sortedByDescending(PlaybackTrack::bandwidth),
+      videoTracks = selectedQualityTracks.map(hostRanking::arrange),
+      audioTracks = audioTracks.sortedByDescending(PlaybackTrack::bandwidth).map(hostRanking::arrange),
       headers = headers,
     )
   }
@@ -414,5 +475,6 @@ class PlaybackRepository(
     const val FnvalH265 = 64
     const val FnvalAv1 = 1024
     const val PlaybackLogTag = "BiliTVNative:Playback"
+    private const val PlayUrlNotFoundCode = -404
   }
 }

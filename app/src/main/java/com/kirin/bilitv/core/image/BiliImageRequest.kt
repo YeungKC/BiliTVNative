@@ -1,5 +1,6 @@
 package com.kirin.bilitv.core.image
 
+import coil.memory.MemoryCache
 import android.content.Context
 import com.kirin.bilitv.core.network.BiliHeaders
 import coil.request.CachePolicy
@@ -22,14 +23,17 @@ fun buildVideoThumbnailRequest(
   allowRgb565: Boolean = false,
   memoryCacheEnabled: Boolean = true,
 ): ImageRequest {
+  val resizedUrl = url.biliCdnResizedImageUrl(widthPx, heightPx)
   return ImageRequest.Builder(context)
-    .data(url.biliCdnResizedImageUrl(widthPx, heightPx))
+    .data(resizedUrl)
+    // Fixed key lets grid covers resolve memory-cache hits synchronously (see CoverImage).
+    .memoryCacheKey(MemoryCache.Key("thumb:$resizedUrl:$allowRgb565"))
     .addBiliImageHeaders()
     .size(widthPx, heightPx)
     .precision(Precision.INEXACT)
     .allowRgb565(allowRgb565)
     .memoryCachePolicy(if (memoryCacheEnabled) CachePolicy.ENABLED else CachePolicy.DISABLED)
-    .crossfade(false)
+    .crossfade(ImageCrossfadeMs)
     .build()
 }
 
@@ -47,7 +51,7 @@ fun buildOwnerAvatarRequest(
     .precision(Precision.INEXACT)
     .allowRgb565(allowRgb565)
     .memoryCachePolicy(if (memoryCacheEnabled) CachePolicy.ENABLED else CachePolicy.DISABLED)
-    .crossfade(false)
+    .crossfade(ImageCrossfadeMs)
     .build()
 }
 
@@ -80,3 +84,6 @@ private fun ImageRequest.Builder.addBiliImageHeaders(): ImageRequest.Builder {
   return addHeader("User-Agent", BiliHeaders.UserAgent)
     .addHeader("Referer", BiliHeaders.Referer)
 }
+
+// Matches BiliMotion.ImageRevealMs used by grid covers.
+private const val ImageCrossfadeMs = 220

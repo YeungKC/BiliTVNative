@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.FormBody
@@ -13,6 +14,23 @@ class BiliApiClient(
   private val client: OkHttpClient,
   private val json: Json,
 ) {
+  suspend fun resolveCommentVideo(url: String): String? = withContext(Dispatchers.IO) {
+    fun bvid(value: String): String? {
+      if (Regex("BV[0-9A-Za-z]{10}").matches(value)) return value
+      val parsed = value.toHttpUrlOrNull() ?: return null
+      if (parsed.host != "www.bilibili.com" || parsed.scheme != "https") return null
+      return parsed.pathSegments.takeIf { it.firstOrNull() == "video" }?.getOrNull(1)
+        ?.takeIf { Regex("BV[0-9A-Za-z]{10}").matches(it) }
+    }
+    bvid(url)?.let { return@withContext it }
+    val parsed = url.toHttpUrlOrNull() ?: return@withContext null
+    if (parsed.scheme != "https" || parsed.host != "b23.tv") return@withContext null
+    val redirectClient = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+    redirectClient.newCall(Request.Builder().url(parsed).head().build()).execute().use { response ->
+      response.header("Location")?.let { bvid(it) }
+    }
+  }
+
   suspend fun getJson(
     url: String,
     params: Map<String, String> = emptyMap(),

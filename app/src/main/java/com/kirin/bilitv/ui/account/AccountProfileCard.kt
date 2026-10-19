@@ -8,11 +8,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
+import com.kirin.bilitv.ui.common.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -32,12 +30,9 @@ import com.kirin.bilitv.R
 import com.kirin.bilitv.core.image.BiliImageSizing
 import com.kirin.bilitv.core.image.buildOwnerAvatarRequest
 import com.kirin.bilitv.core.storage.UserSession
-import com.kirin.bilitv.ui.glass.biliLiquidGlassSurface
 import com.kirin.bilitv.ui.i18n.convertChineseText
 import com.kirin.bilitv.ui.settings.LocalBiliPerformancePolicy
 import com.kirin.bilitv.ui.theme.BiliColors
-import com.kirin.bilitv.ui.theme.BiliFocus
-import com.kirin.bilitv.ui.theme.BiliRadius
 import com.kirin.bilitv.ui.theme.BiliSizing
 import com.kirin.bilitv.ui.theme.BiliSpacing
 import com.kirin.bilitv.ui.theme.BiliTypography
@@ -50,29 +45,19 @@ fun AccountProfileCard(
   action: (@Composable () -> Unit)? = null,
 ) {
   val homeColors = LocalHomeColors.current
-  val performancePolicy = LocalBiliPerformancePolicy.current
-  Column(
-    modifier = modifier
-      .biliLiquidGlassSurface(
-        enabled = performancePolicy.cinematicVisualEffectsEnabled &&
-          performancePolicy.liquidGlassCardsEnabled,
-        shape = RoundedCornerShape(BiliRadius.Panel),
-        surfaceColor = homeColors.cardSurface,
-        borderColor = homeColors.glassBorder,
-        borderWidth = BiliFocus.RestingBorderWidth,
-      )
-      .padding(BiliSpacing.Xl),
-    verticalArrangement = Arrangement.spacedBy(BiliSpacing.Lg),
+  Row(
+    modifier = modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.spacedBy(BiliSpacing.Xxl),
+    verticalAlignment = Alignment.CenterVertically,
   ) {
     Row(
-      modifier = Modifier.fillMaxWidth(),
+      modifier = Modifier.weight(1.2f),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(BiliSpacing.Xl),
     ) {
       ProfileAvatar(userSession = userSession)
       Column(
-        modifier = Modifier.weight(1f),
-        verticalArrangement = Arrangement.spacedBy(BiliSpacing.Md),
+        verticalArrangement = Arrangement.spacedBy(BiliSpacing.Sm),
       ) {
         Text(
           text = userSession.uname?.let { name -> convertChineseText(name) }
@@ -97,7 +82,7 @@ fun AccountProfileCard(
           } else {
             stringResource(R.string.account_normal_status)
           },
-          color = if (userSession.isVip) BiliColors.BiliPink else homeColors.textTertiary,
+          color = if (userSession.isVip) BiliColors.Accent else homeColors.textTertiary,
           fontSize = BiliTypography.BodySmall,
           fontWeight = FontWeight.Medium,
           maxLines = 1,
@@ -106,9 +91,8 @@ fun AccountProfileCard(
       }
     }
     if (action != null) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.End,
+      Box(
+        modifier = Modifier.weight(0.8f),
       ) {
         action()
       }
@@ -117,7 +101,7 @@ fun AccountProfileCard(
 }
 
 @Composable
-private fun ProfileAvatar(userSession: UserSession) {
+internal fun ProfileAvatar(userSession: UserSession, modifier: Modifier = Modifier) {
   val context = LocalContext.current
   val performancePolicy = LocalBiliPerformancePolicy.current
   val homeColors = LocalHomeColors.current
@@ -130,7 +114,7 @@ private fun ProfileAvatar(userSession: UserSession) {
   val face = userSession.face.orEmpty()
 
   Box(
-    modifier = Modifier.size(BiliSizing.AccountProfileAvatarSize),
+    modifier = modifier.size(BiliSizing.AccountProfileAvatarSize),
     contentAlignment = Alignment.Center,
   ) {
     if (face.isNotBlank()) {
@@ -171,7 +155,7 @@ private fun ProfileAvatar(userSession: UserSession) {
         Image(
           painter = painterResource(R.drawable.ic_nav_account),
           contentDescription = stringResource(R.string.nav_login),
-          colorFilter = ColorFilter.tint(homeColors.accent),
+          colorFilter = ColorFilter.tint(homeColors.brand),
           modifier = Modifier.size(BiliSizing.AccountAvatarSize),
         )
       }
@@ -184,7 +168,7 @@ private fun ProfileAvatar(userSession: UserSession) {
           .offset(x = BiliSpacing.Sm, y = BiliSpacing.Sm)
           .size(BiliSizing.AccountProfileVipBadgeSize)
           .clip(CircleShape)
-          .background(BiliColors.BiliPink),
+          .background(BiliColors.Accent),
         contentAlignment = Alignment.Center,
       ) {
         Text(

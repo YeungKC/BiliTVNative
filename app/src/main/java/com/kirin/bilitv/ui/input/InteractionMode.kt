@@ -35,12 +35,12 @@ data class InteractionProfile(
     }
 }
 
-val LocalInteractionProfile = staticCompositionLocalOf {
-  InteractionProfile(
-    deviceClass = DeviceClass.Tv,
-    inputMode = InputMode.Remote,
-  )
-}
+val TvInteractionProfile = InteractionProfile(
+  deviceClass = DeviceClass.Tv,
+  inputMode = InputMode.Remote,
+)
+
+val LocalInteractionProfile = staticCompositionLocalOf { TvInteractionProfile }
 
 val LocalInteractionMode = staticCompositionLocalOf { InteractionMode.Tv }
 

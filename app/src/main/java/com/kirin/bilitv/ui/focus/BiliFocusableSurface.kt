@@ -1,44 +1,51 @@
 package com.kirin.bilitv.ui.focus
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.key.type
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.zIndex
-import com.kirin.bilitv.ui.glass.biliLiquidGlassSurface
 import com.kirin.bilitv.ui.input.InteractionMode
 import com.kirin.bilitv.ui.input.LocalInteractionMode
 import com.kirin.bilitv.ui.settings.LocalBiliPerformancePolicy
+import com.kirin.bilitv.ui.theme.BiliColors
 import com.kirin.bilitv.ui.theme.BiliFocus
 import com.kirin.bilitv.ui.theme.BiliMotion
 import com.kirin.bilitv.ui.theme.BiliRadius
 import com.kirin.bilitv.ui.theme.LocalHomeColors
 
+/**
+ * The shared focusable plate (buttons, rail items, settings rows, comment cards…).
+ *
+ * Focus changes never recompose it: the focus flag is read only by the animation, the layer, the
+ * placement and the draw lambdas. Content on the light focus fill is recoloured to the focus ink in
+ * the draw phase ([tintContentOnFocus]) instead of swapping colour locals, which recomposed both the
+ * old and the new focused item (~4 ms each) on every D-pad step on the target TV.
+ */
 @Composable
 fun BiliFocusableSurface(
   modifier: Modifier = Modifier,
@@ -55,160 +62,126 @@ fun BiliFocusableSurface(
   focusedLift: Dp = BiliFocus.RestingLift,
   focusedBackgroundColor: Color? = null,
   restingBackgroundColor: Color? = null,
-  focusedForeground: (DrawScope.() -> Unit)? = null,
+  /** Recolour the content to the focus ink on the light fill; off for content with images. */
+  tintContentOnFocus: Boolean = true,
   onClick: () -> Unit = {},
   onFocused: () -> Unit = {},
   onFocusChanged: (Boolean) -> Unit = {},
   content: @Composable () -> Unit,
 ) {
-  var focused by remember { mutableStateOf(false) }
   val performancePolicy = LocalBiliPerformancePolicy.current
-  val interactionMode = LocalInteractionMode.current
+  val focusVisualsEnabled = LocalInteractionMode.current == InteractionMode.Tv
   val homeColors = LocalHomeColors.current
-  val focusVisualsEnabled = interactionMode == InteractionMode.Tv
-  val visuallyFocused = focused && focusVisualsEnabled
-  val focusShadowEnabled = focusVisualsEnabled && performancePolicy.focusShadowEnabled && shadowOnFocus
-  val liquidGlassEnabled = performancePolicy.cinematicVisualEffectsEnabled && performancePolicy.liquidGlassCardsEnabled
-  val targetFocusedBorderColor = focusedBorderColor ?: homeColors.accent
-  val targetRestingBorderColor = restingBorderColor ?: homeColors.glassBorder
-  val targetFocusedBackgroundColor = focusedBackgroundColor ?: homeColors.cardFocusedSurface
-  val targetRestingBackgroundColor = restingBackgroundColor ?: homeColors.cardSurface
-  val scale = if (performancePolicy.motionEnabled) {
-    animateFloatAsState(
-      targetValue = if (visuallyFocused && scaleOnFocus) focusedScale else 1f,
-      animationSpec = if (visuallyFocused) {
-        spring(
-          dampingRatio = BiliMotion.FocusSpringDampingRatio,
-          stiffness = BiliMotion.FocusSpringStiffness,
-        )
+  val focused = remember { mutableStateOf(false) }
+  val progress = remember { Animatable(0f) }
+  val motion = performancePolicy.motionEnabled
+  LaunchedEffect(progress, motion, focusVisualsEnabled) {
+    snapshotFlow { focused.value }.collect { isFocused ->
+      val target = if (isFocused && focusVisualsEnabled) 1f else 0f
+      if (motion) {
+        progress.animateTo(target, spring(dampingRatio = 1f, stiffness = BiliMotion.CardFocusStiffness))
       } else {
-        tween(BiliMotion.FocusOutMs, easing = BiliMotion.FocusEasing)
-      },
-      label = "focusScale",
-    ).value
-  } else {
-    1f
-  }
-  val borderWidth = if (performancePolicy.motionEnabled) {
-    animateDpAsState(
-      targetValue = if (visuallyFocused) focusedBorderWidth else restingBorderWidth,
-      animationSpec = tween(BiliMotion.FocusMs, easing = BiliMotion.FocusEasing),
-      label = "focusBorderWidth",
-    ).value
-  } else {
-    if (visuallyFocused) focusedBorderWidth else restingBorderWidth
-  }
-  val shadowElevation = if (performancePolicy.motionEnabled) {
-    animateDpAsState(
-      targetValue = if (visuallyFocused && focusShadowEnabled) {
-        focusedShadowElevation
-      } else {
-        BiliFocus.RestingShadowElevation
-      },
-      animationSpec = tween(BiliMotion.FocusMs, easing = BiliMotion.FocusEasing),
-      label = "focusShadowElevation",
-    ).value
-  } else {
-    BiliFocus.RestingShadowElevation
-  }
-  val lift = if (performancePolicy.motionEnabled) {
-    animateDpAsState(
-      targetValue = if (visuallyFocused && scaleOnFocus) {
-        focusedLift
-      } else {
-        BiliFocus.RestingLift
-      },
-      animationSpec = tween(BiliMotion.FocusMs, easing = BiliMotion.FocusEasing),
-      label = "focusLift",
-    ).value
-  } else {
-    BiliFocus.RestingLift
-  }
-  val borderColor = if (performancePolicy.motionEnabled) {
-    animateColorAsState(
-      targetValue = if (visuallyFocused) targetFocusedBorderColor else targetRestingBorderColor,
-      animationSpec = tween(BiliMotion.FocusMs, easing = BiliMotion.FocusEasing),
-      label = "focusBorder",
-    ).value
-  } else {
-    if (visuallyFocused) targetFocusedBorderColor else targetRestingBorderColor
-  }
-  val backgroundColor = if (performancePolicy.motionEnabled) {
-    animateColorAsState(
-      targetValue = if (visuallyFocused) targetFocusedBackgroundColor else targetRestingBackgroundColor,
-      animationSpec = tween(BiliMotion.FocusMs, easing = BiliMotion.FocusEasing),
-      label = "focusBackground",
-    ).value
-  } else {
-    if (visuallyFocused) {
-      targetFocusedBackgroundColor
-    } else {
-      targetRestingBackgroundColor
+        progress.snapTo(target)
+      }
     }
   }
-  val interactionSource = remember { MutableInteractionSource() }
-  val shadowColor = focusedShadowColor ?: homeColors.accent.copy(alpha = BiliFocus.ShadowAlpha)
+  val focusShadowEnabled = focusVisualsEnabled && performancePolicy.focusShadowEnabled && shadowOnFocus
+  val focusedFill = focusedBackgroundColor ?: homeColors.cardFocusedSurface
+  val restingFill = restingBackgroundColor ?: homeColors.cardSurface
+  val focusedBorder = focusedBorderColor ?: homeColors.cardFocusedSurface
+  val restingBorder = restingBorderColor ?: homeColors.glassBorder
+  val scaleDelta = if (scaleOnFocus && motion) focusedScale - 1f else 0f
+  val shadowColor = focusedShadowColor ?: BiliColors.VideoBlack.copy(alpha = BiliFocus.ShadowAlpha)
+  val inkContent = tintContentOnFocus && focusedFill == homeColors.cardFocusedSurface
+  val ink = homeColors.focusedText
+  val latestOnFocused = rememberUpdatedState(onFocused)
+  val latestOnFocusChanged = rememberUpdatedState(onFocusChanged)
 
   Box(
     modifier = modifier
-      .zIndex(if (visuallyFocused) BiliFocus.FocusedZIndex else 0f)
+      // The focused plate is placed above its neighbours (placement-only invalidation).
+      .layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints)
+        layout(placeable.width, placeable.height) {
+          placeable.place(0, 0, zIndex = if (focused.value) BiliFocus.FocusedZIndex else 0f)
+        }
+      }
       .graphicsLayer {
+        val p = progress.value
+        val scale = 1f + scaleDelta * p
         scaleX = scale
         scaleY = scale
-        translationY = -lift.toPx()
-        this.shadowElevation = if (focusShadowEnabled) shadowElevation.toPx() else 0f
-        this.shape = shape
+        translationY = -focusedLift.toPx() * p
+        if (focusShadowEnabled && p > 0f) {
+          shadowElevation = focusedShadowElevation.toPx() * p
+          this.shape = shape
+          ambientShadowColor = shadowColor
+          spotShadowColor = shadowColor
+        }
         clip = false
-        ambientShadowColor = shadowColor
-        spotShadowColor = shadowColor
       }
-      .biliLiquidGlassSurface(
-        enabled = liquidGlassEnabled,
-        shape = shape,
-        surfaceColor = backgroundColor,
-        borderColor = borderColor,
-        borderWidth = borderWidth,
-      )
-      .then(
-        if (visuallyFocused && focusedForeground != null) {
-          Modifier.drawWithContent {
-            drawContent()
-            focusedForeground()
-          }
-        } else {
-          Modifier
-        },
-      )
+      .drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        val restingStroke = restingBorderWidth.toPx()
+        val focusedStroke = focusedBorderWidth.toPx()
+        onDrawBehind {
+          val p = progress.value
+          val fill = lerp(restingFill, focusedFill, p)
+          if (fill.alpha > 0f) drawOutline(outline, fill)
+          val stroke = restingStroke + (focusedStroke - restingStroke) * p
+          val border = lerp(restingBorder, focusedBorder, p)
+          if (stroke > 0f && border.alpha > 0f) drawOutline(outline, border, style = Stroke(stroke))
+        }
+      }
       .onFocusChanged { focusState ->
         val nextFocused = focusState.isFocused || focusState.hasFocus
-        if (focused != nextFocused) {
-          focused = nextFocused
-          onFocusChanged(nextFocused)
+        if (focused.value != nextFocused) {
+          focused.value = nextFocused
+          latestOnFocusChanged.value(nextFocused)
         }
         if (focusState.isFocused) {
-          onFocused()
+          latestOnFocused.value()
         }
       }
-      .onKeyEvent { event ->
-        if (event.type == KeyEventType.KeyUp && event.key.isConfirmKey) {
-          onClick()
-          true
-        } else {
-          false
-        }
-      }
-      .focusable(interactionSource = interactionSource)
       .clickable(
-        interactionSource = interactionSource,
+        interactionSource = remember { MutableInteractionSource() },
         indication = null,
         onClick = onClick,
       ),
   ) {
-    Box(modifier = Modifier.clip(shape)) {
-      content()
+    val focusInk = remember(progress, ink) { FocusInk({ progress.value }, ink) }
+    Box(
+      modifier = Modifier
+        .clip(shape)
+        .then(if (inkContent) Modifier.focusInk(focusInk.progress, ink) else Modifier),
+    ) {
+      // With images inside (tintContentOnFocus = false), text parts opt in via Modifier.inkOnFocus().
+      CompositionLocalProvider(LocalFocusInk provides focusInk.takeIf { !inkContent }, content = content)
     }
   }
 }
 
-private val Key.isConfirmKey: Boolean
-  get() = this == Key.Enter || this == Key.NumPadEnter || this == Key.DirectionCenter
+/**
+ * Blends drawn content toward [ink] by [progress] (SrcAtop keeps the content's own alpha), so light
+ * text and icons read dark on the focus fill without recomposing them. Offscreen only while focused.
+ */
+internal fun Modifier.focusInk(progress: () -> Float, ink: Color): Modifier = this
+  .graphicsLayer {
+    compositingStrategy = if (progress() > 0f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+  }
+  .drawWithContent {
+    drawContent()
+    val p = progress()
+    if (p > 0f) drawRect(ink.copy(alpha = p), blendMode = BlendMode.SrcAtop)
+  }
+
+internal class FocusInk(val progress: () -> Float, val ink: Color)
+
+internal val LocalFocusInk = staticCompositionLocalOf<FocusInk?> { null }
+
+/** Text inside a non-tinted surface (e.g. next to an avatar) still reads dark on the focus fill. */
+@Composable
+internal fun Modifier.inkOnFocus(): Modifier {
+  val focusInk = LocalFocusInk.current ?: return this
+  return focusInk(focusInk.progress, focusInk.ink)
+}

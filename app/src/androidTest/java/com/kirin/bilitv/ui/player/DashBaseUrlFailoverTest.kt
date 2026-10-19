@@ -5,13 +5,16 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource.HttpDataSourceException
 import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import com.kirin.bilitv.core.player.BiliPlaybackLoadErrorHandlingPolicy
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -20,6 +23,21 @@ import org.junit.Test
 class DashBaseUrlFailoverTest {
   @Test
   fun http503OnPrimaryRequestsNextDvbPriorityBaseUrl() {
+    assertPrimaryFailureRequestsNextDvbPriorityBaseUrl(primaryReadTimeout = false)
+  }
+
+  @Test
+  fun readTimeoutOnPrimaryRequestsNextDvbPriorityBaseUrl() {
+    assertPrimaryFailureRequestsNextDvbPriorityBaseUrl(primaryReadTimeout = true)
+  }
+
+  // An unreachable mirror (DNS/connect failure) must fall back too, not end playback after retries.
+  @Test
+  fun unreachablePrimaryRequestsNextDvbPriorityBaseUrl() {
+    assertPrimaryFailureRequestsNextDvbPriorityBaseUrl(primaryReadTimeout = false, primaryUnreachable = true)
+  }
+
+  private fun assertPrimaryFailureRequestsNextDvbPriorityBaseUrl(primaryReadTimeout: Boolean, primaryUnreachable: Boolean = false) {
     val primaryRequested = CountDownLatch(1)
     val backupRequested = CountDownLatch(1)
     val requests = Collections.synchronizedList(mutableListOf<String>())
@@ -29,6 +47,8 @@ class DashBaseUrlFailoverTest {
           primaryRequested = primaryRequested,
           backupRequested = backupRequested,
           requests = requests,
+          primaryReadTimeout = primaryReadTimeout,
+          primaryUnreachable = primaryUnreachable,
         )
       }
     }
@@ -38,6 +58,7 @@ class DashBaseUrlFailoverTest {
       player = ExoPlayer.Builder(context).build()
       player.setMediaSource(
         DashMediaSource.Factory(dataSourceFactory)
+          .setLoadErrorHandlingPolicy(BiliPlaybackLoadErrorHandlingPolicy())
           .createMediaSource(MediaItem.fromUri(MANIFEST_URI)),
       )
       player.prepare()
@@ -46,7 +67,14 @@ class DashBaseUrlFailoverTest {
 
     try {
       assertTrue("primary URL was not requested", primaryRequested.await(10, TimeUnit.SECONDS))
-      assertTrue("backup URL was not requested after primary 503", backupRequested.await(10, TimeUnit.SECONDS))
+      assertTrue(
+        if (primaryReadTimeout) {
+          "backup URL was not requested after primary read timeout"
+        } else {
+          "backup URL was not requested after primary 503"
+        },
+        backupRequested.await(10, TimeUnit.SECONDS),
+      )
       assertTrue(requests.indexOf(PRIMARY_URL) < requests.indexOf(BACKUP_URL))
     } finally {
       InstrumentationRegistry.getInstrumentation().runOnMainSync {
@@ -59,8 +87,11 @@ class DashBaseUrlFailoverTest {
     private val primaryRequested: CountDownLatch,
     private val backupRequested: CountDownLatch,
     private val requests: MutableList<String>,
+    private val primaryReadTimeout: Boolean = false,
+    private val primaryUnreachable: Boolean = false,
   ) : DataSource {
     private var openedUri: Uri? = null
+    private var openedDataSpec: DataSpec? = null
     private var data = ByteArray(0)
     private var readPosition = 0
 
@@ -70,9 +101,20 @@ class DashBaseUrlFailoverTest {
       val url = dataSpec.uri.toString()
       requests += url
       openedUri = dataSpec.uri
+      openedDataSpec = dataSpec
       when (url) {
         PRIMARY_URL -> {
           primaryRequested.countDown()
+          if (primaryUnreachable) {
+            throw HttpDataSourceException.createForIOException(
+              java.net.UnknownHostException("primary.test"), dataSpec, HttpDataSourceException.TYPE_OPEN,
+            )
+          }
+          if (primaryReadTimeout) {
+            data = byteArrayOf(0)
+            readPosition = 0
+            return data.size.toLong()
+          }
           throw unavailable(dataSpec)
         }
         BACKUP_URL -> {
@@ -89,6 +131,13 @@ class DashBaseUrlFailoverTest {
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+      if (primaryReadTimeout && openedUri?.toString() == PRIMARY_URL) {
+        throw HttpDataSourceException.createForIOException(
+          InterruptedIOException("timeout"),
+          checkNotNull(openedDataSpec),
+          HttpDataSourceException.TYPE_READ,
+        )
+      }
       if (readPosition == data.size) {
         return C.RESULT_END_OF_INPUT
       }
@@ -102,6 +151,7 @@ class DashBaseUrlFailoverTest {
 
     override fun close() {
       openedUri = null
+      openedDataSpec = null
       data = ByteArray(0)
       readPosition = 0
     }

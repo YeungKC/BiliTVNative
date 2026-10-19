@@ -76,6 +76,46 @@ internal class HomeVideoRepository(
       .filter { it.string("bvid").isNotBlank() }
       .map(VideoSummaryMappers::fromArchive)
   }
+  suspend fun getRankingVideos(category: com.kirin.bilitv.core.model.RankingCategory): List<VideoSummary> {
+    val root = getSignedWebJson(
+      url = if (category.season) BiliApiEndpoints.SeasonRanking else BiliApiEndpoints.Ranking,
+      params = if (category.season) mapOf("day" to "3", "season_type" to category.id.toString())
+        else mapOf("rid" to category.id.toString(), "type" to "all"),
+    ).rootObject()
+    root.requireBiliCodeOk("ranking")
+
+    val list = root.obj(if (category.season) "result" else "data")?.get("list") as? JsonArray ?: return emptyList()
+    if (category.season) return list.mapNotNull { it.asObjectOrNull() }.map(VideoSummaryMappers::fromSeason)
+    return list
+      .mapNotNull { it.asObjectOrNull() }
+      .filter { it.string("bvid").isNotBlank() }
+      .map(VideoSummaryMappers::fromArchive)
+  }
+
+
+  suspend fun getWeeklyVideos(): Pair<String, List<VideoSummary>> {
+    val index = getSignedWebJson(BiliApiEndpoints.WeeklyList).rootObject()
+    index.requireBiliCodeOk("weekly list")
+    val week = (index.obj("data")?.get("list") as? JsonArray)?.firstOrNull()?.asObjectOrNull()
+      ?: return "" to emptyList()
+    val root = getSignedWebJson(BiliApiEndpoints.WeeklyVideos,
+      mapOf("number" to week.int("number").toString())).rootObject()
+    root.requireBiliCodeOk("weekly videos")
+    return listOf(week.string("name"), week.string("subject")).filter(String::isNotBlank).joinToString(" · ") to
+      (root.obj("data")?.get("list") as? JsonArray).orEmpty().mapNotNull { it.asObjectOrNull() }
+        .map(VideoSummaryMappers::fromArchive).filter { it.bvid.isNotBlank() }
+  }
+
+  private suspend fun getSignedWebJson(url: String, params: Map<String, String> = emptyMap()): kotlinx.serialization.json.JsonElement {
+    val session = sessionStore.session.first()
+    val keys = wbiKeyRepository.ensureKeys(session.sessData)
+    return apiClient.getJsonWithHeaders(url,
+      if (keys == null) params else wbiSigner.sign(params, keys.imgKey, keys.subKey),
+      buildMap {
+        put("User-Agent", BiliHeaders.UserAgent)
+        BiliHeaders.cookie(session.sessData, session.biliJct, session.buvid3, session.buvid4, session.mid)?.let { put("Cookie", it) }
+      })
+  }
 
   private suspend fun getPopularVideos(page: Int): List<VideoSummary> {
     val root = apiClient.getJson(

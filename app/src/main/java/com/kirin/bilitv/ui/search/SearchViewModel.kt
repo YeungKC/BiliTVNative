@@ -7,6 +7,8 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.kirin.bilitv.R
 import com.kirin.bilitv.core.model.VideoSummary
+import com.kirin.bilitv.core.model.SearchResults
+import com.kirin.bilitv.core.model.SearchUser
 import com.kirin.bilitv.core.network.VideoRepository
 import com.kirin.bilitv.core.storage.SearchHistoryStore
 import kotlinx.coroutines.CancellationException
@@ -18,12 +20,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 internal class SearchViewModel(
-  private val videoRepository: VideoRepository,
+  val videoRepository: VideoRepository,
   private val searchHistoryStore: SearchHistoryStore,
 ) : ViewModel() {
   private val _viewState = MutableStateFlow(SearchViewState())
   val viewState: StateFlow<SearchViewState> = _viewState.asStateFlow()
 
+  var upSpacePageState: com.kirin.bilitv.ui.space.UpSpacePageState? = null
+    private set
+
+  private var autoSearchJob: Job? = null
   private var suggestionsJob: Job? = null
   private var firstPageJob: Job? = null
   private var nextPageJob: Job? = null
@@ -40,9 +46,24 @@ internal class SearchViewModel(
   fun updateSearchText(nextText: String) {
     _viewState.value = _viewState.value.copy(searchText = nextText)
     requestSuggestions(nextText)
+    autoSearchJob?.cancel()
+    if (nextText.isBlank()) {
+      firstPageJob?.cancel()
+      nextPageJob?.cancel()
+      _viewState.value = _viewState.value.copy(activeQuery = null, resultState = SearchResultState.Loading)
+    } else {
+      autoSearchJob = viewModelScope.launch {
+        delay(SearchAutoSubmitDebounceMs)
+        if (_viewState.value.activeQuery != nextText.trim()) {
+          autoSearchJob = null
+          startSearch(nextText, submit = false)
+        }
+      }
+    }
   }
 
-  fun startSearch(rawQuery: String) {
+  fun startSearch(rawQuery: String, submit: Boolean = true) {
+    autoSearchJob?.cancel()
     val query = rawQuery.trim()
     if (query.isBlank()) return
 
@@ -54,6 +75,7 @@ internal class SearchViewModel(
     val queryChanged = current.activeQuery != query
     val nextOrderKey = if (queryChanged) SearchSortOptions.first().key else current.selectedOrderKey
     _viewState.value = current.copy(
+      editing = if (submit) false else current.editing,
       searchText = query,
       activeQuery = query,
       selectedOrderKey = nextOrderKey,
@@ -63,20 +85,36 @@ internal class SearchViewModel(
   }
 
   fun backToKeyboard() {
-    _viewState.value = _viewState.value.copy(activeQuery = null)
+    _viewState.value = _viewState.value.copy(editing = true)
+    autoSearchJob?.cancel()
   }
 
   fun clear() {
+    upSpacePageState = null
+    autoSearchJob?.cancel()
     suggestionsJob?.cancel()
     firstPageJob?.cancel()
     nextPageJob?.cancel()
     _viewState.value = _viewState.value.copy(
+      editing = true,
+      collection = null,
       searchText = "",
       activeQuery = null,
       suggestions = emptyList(),
       selectedOrderKey = SearchSortOptions.first().key,
       resultState = SearchResultState.Loading,
     )
+  }
+
+  fun openUser(user: SearchUser) {
+    upSpacePageState = com.kirin.bilitv.ui.space.UpSpacePageState(user.mid)
+    autoSearchJob?.cancel()
+    _viewState.value = _viewState.value.copy(collection = user)
+  }
+
+  fun closeCollection() {
+    upSpacePageState = null
+    _viewState.value = _viewState.value.copy(collection = null)
   }
 
   fun clearSearchHistory() {
@@ -188,20 +226,17 @@ internal class SearchViewModel(
     nextPageJob?.cancel()
     firstPageJob = viewModelScope.launch {
       val nextState = try {
-        val videos = videoRepository.searchVideos(
-          keyword = query,
-          page = FirstPage,
-          order = orderKey,
-        )
-        if (videos.isEmpty()) {
+        val sections = if (orderKey == SearchSortOptions.first().key) {
+          videoRepository.searchAll(query)
+        } else {
+          SearchResults(videos = videoRepository.searchVideos(query, FirstPage, orderKey))
+        }
+        if (sections.isEmpty) {
           SearchResultState.Empty
         } else {
           SearchResultState.Success(
-            videos = videos,
-            nextPage = FirstPage + 1,
-            loadingMore = false,
-            endReached = videos.size < PageSize,
-            loadMoreError = "",
+            videos = sections.videos, nextPage = FirstPage + 1, loadingMore = false,
+            endReached = sections.videos.isEmpty(), loadMoreError = "", sections = sections,
           )
         }
       } catch (error: CancellationException) {
@@ -240,6 +275,8 @@ internal class SearchViewModel(
 }
 
 internal data class SearchViewState(
+  val editing: Boolean = true,
+  val collection: SearchUser? = null,
   val searchText: String = "",
   val activeQuery: String? = null,
   val suggestions: List<String> = emptyList(),
@@ -258,6 +295,7 @@ internal sealed interface SearchResultState {
     val loadingMore: Boolean,
     val endReached: Boolean,
     val loadMoreError: String,
+    val sections: SearchResults = SearchResults(),
   ) : SearchResultState
 }
 
@@ -284,3 +322,5 @@ private fun List<VideoSummary>.appendUniqueByBvid(nextVideos: List<VideoSummary>
 private const val SearchSuggestionDebounceMs = 250L
 private const val FirstPage = 1
 private const val PageSize = 20
+
+private const val SearchAutoSubmitDebounceMs = 1500L

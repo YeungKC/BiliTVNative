@@ -1,5 +1,20 @@
 package com.kirin.bilitv.ui.settings
 
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.foundation.layout.widthIn
+import com.kirin.bilitv.ui.focus.BiliChipRow
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.kirin.bilitv.ui.focus.MarginBringIntoViewSpec
+import androidx.compose.foundation.layout.fillMaxWidth
+import com.kirin.bilitv.ui.theme.BiliRadius
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
@@ -11,7 +26,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.Text
+import com.kirin.bilitv.ui.common.Text
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -19,23 +35,23 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import com.kirin.bilitv.R
+import com.kirin.bilitv.core.home.HomeChannels
 import com.kirin.bilitv.core.i18n.ChineseTextVariant
-import com.kirin.bilitv.core.model.HomeSection
 import com.kirin.bilitv.core.player.CodecCapability
 import com.kirin.bilitv.core.player.PlaybackCodecPreference
 import com.kirin.bilitv.core.player.PlaybackQualityPreference
 import com.kirin.bilitv.core.settings.AppSettings
 import com.kirin.bilitv.core.settings.AppVisualPerformanceMode
-import com.kirin.bilitv.core.settings.HomeThemeVariant
 import com.kirin.bilitv.ui.theme.BiliSizing
 import com.kirin.bilitv.ui.theme.BiliSpacing
 import com.kirin.bilitv.ui.theme.BiliTypography
@@ -44,16 +60,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @Composable
-fun SettingsScreen(
+internal fun SettingsScreen(
   settings: AppSettings,
   cacheSizeText: String,
   codecCapability: CodecCapability,
   firstItemFocusRequester: FocusRequester,
   onMoveLeftToNav: () -> Boolean,
   onVisualPerformanceModeChange: (AppVisualPerformanceMode) -> Unit,
-  liquidGlassCardsSupported: Boolean,
-  onLiquidGlassCardsEnabledChange: (Boolean) -> Unit,
-  onHomeThemeVariantChange: (HomeThemeVariant) -> Unit,
   onChineseTextVariantChange: (ChineseTextVariant) -> Unit,
   onClearCache: () -> Unit,
   onSeekPreviewSpritesEnabledChange: (Boolean) -> Unit,
@@ -65,106 +78,76 @@ fun SettingsScreen(
   onAutoPlayRelatedVideoChange: (Boolean) -> Unit,
   onAutoReturnHomeOnCompletionChange: (Boolean) -> Unit,
   onShowClockChange: (Boolean) -> Unit,
-  onShowMiniProgressBarChange: (Boolean) -> Unit,
-  onAutoConfirmOnFocusChange: (Boolean) -> Unit,
+  onNavigationLayoutChange: (List<String>, List<String>) -> Unit,
   onAutoRefreshOnSwitchChange: (Boolean) -> Unit,
-  onHomeSectionEnabledChange: (HomeSection, Boolean) -> Unit,
+  homeChannels: HomeChannels? = null,
 ) {
-  val settingsListState = rememberLazyListState()
-  val coroutineScope = rememberCoroutineScope()
-  val density = LocalDensity.current
-  val settingsRowFallbackHeightPx = with(density) {
-    (BiliSizing.SettingsRowHeight + BiliSpacing.Md).roundToPx()
-  }
-  val settingsScrollInsetPx = with(density) {
-    BiliSpacing.Md.roundToPx()
-  }
-  val settingFocusRequesters = remember {
-    mapOf(
-      SettingsItemPlaybackQuality to FocusRequester(),
-      SettingsItemChineseTextVariant to FocusRequester(),
-      SettingsItemClearCache to FocusRequester(),
-      SettingsItemPlaybackCodec to FocusRequester(),
-      SettingsItemSeekPreviewSprites to FocusRequester(),
-      SettingsItemAirJumpAssistant to FocusRequester(),
-      SettingsItemConfirmPlaybackExit to FocusRequester(),
-      SettingsItemAutoPlayNextEpisode to FocusRequester(),
-      SettingsItemAutoPlayRelatedVideo to FocusRequester(),
-      SettingsItemAutoReturnHomeOnCompletion to FocusRequester(),
-      SettingsItemShowClock to FocusRequester(),
-      SettingsItemShowMiniProgressBar to FocusRequester(),
-      SettingsItemAutoConfirmOnFocus to FocusRequester(),
-      SettingsItemAutoRefreshOnSwitch to FocusRequester(),
-      SettingsItemVisualPerformanceMode to FocusRequester(),
-      SettingsItemLiquidGlassCards to FocusRequester(),
-      SettingsItemHomeThemeVariant to FocusRequester(),
-      SettingsItemAbout to FocusRequester(),
-    )
-  }
+  val settingFocusRequesters = remember { SettingsFocusableItems.associateWith { FocusRequester() } }
+  var category by rememberSaveable { mutableStateOf(SettingsCategory.Playback) }
   var lastFocusedSettingItem by remember { mutableIntStateOf(SettingsItemPlaybackQuality) }
-  var focusSettingJob by remember { mutableStateOf<Job?>(null) }
-  var rightPanel by remember { mutableStateOf(SettingsRightPanel.HomeSections) }
+  var showNavigation by remember { mutableStateOf(false) }
+  var showHomeChannels by remember { mutableStateOf(false) }
+  val listEntryFocusRequester = remember { FocusRequester() }
+  val coroutineScope = rememberCoroutineScope()
 
-  fun focusSettingItem(itemIndex: Int, direction: Int = 0): Boolean {
-    focusSettingJob?.cancel()
-    focusSettingJob = coroutineScope.launch {
-      settingsListState.scrollItemIntoComfortableView(
-        index = if (itemIndex == SettingsItemPlaybackQuality) {
-          SettingsItemPlaybackHeader
-        } else {
-          itemIndex
-        },
-        direction = direction,
-        fallbackItemHeightPx = settingsRowFallbackHeightPx,
-        edgeInsetPx = settingsScrollInsetPx,
-      )
+  fun focusSettingItem(itemIndex: Int) {
+    coroutineScope.launch {
       withFrameNanos { }
       settingFocusRequesters[itemIndex]?.requestFocus()
     }
-    return true
   }
 
-  fun moveSettingFocus(itemIndex: Int, direction: Int): Boolean {
-    val currentOrderIndex = SettingsFocusableItems.indexOf(itemIndex)
-    val targetItem = SettingsFocusableItems.getOrNull(currentOrderIndex + direction) ?: return true
-    return focusSettingItem(targetItem, direction)
+  if (showNavigation) {
+    androidx.compose.ui.window.Dialog(onDismissRequest = { showNavigation = false; focusSettingItem(SettingsItemNavigationTabs) },
+      properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+    androidx.compose.material3.Surface(color = LocalHomeColors.current.backgroundBottom) {
+    com.kirin.bilitv.ui.shell.NavigationCustomizationScreen(
+      initialTabs = com.kirin.bilitv.ui.shell.navigationTabs(settings.navigationTabs),
+      initialPersonalOrder = settings.personalPageOrder,
+      onSave = { tabs, personal -> onNavigationLayoutChange(tabs, personal); showNavigation = false; focusSettingItem(SettingsItemNavigationTabs) },
+      onBack = { showNavigation = false; focusSettingItem(SettingsItemNavigationTabs) },
+    )
+    }
+    }
+    return
   }
-
-  Box(
-    modifier = Modifier.fillMaxSize(),
-  ) {
-    SettingsEntryFocusTarget(
-      focusRequester = firstItemFocusRequester,
-      onFocused = {
-        focusSettingItem(lastFocusedSettingItem)
+  if (showHomeChannels && homeChannels != null) {
+    SettingsHomeChannelsDialog(
+      homeChannels = homeChannels,
+      onDismiss = {
+        showHomeChannels = false
+        focusSettingItem(SettingsItemHomeChannels)
       },
     )
-    Row(
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(top = BiliSpacing.Md),
-      horizontalArrangement = Arrangement.spacedBy(BiliSpacing.Xl),
-    ) {
+  }
+  Column(Modifier.fillMaxSize()) {
+    BiliChipRow(
+      items = SettingsCategory.entries,
+      selected = category,
+      label = { stringResource(it.titleRes) },
+      // The rail's "right" lands on the current category chip.
+      selectedFocusRequester = firstItemFocusRequester,
+      downFocusRequester = listEntryFocusRequester.takeIf { category != SettingsCategory.About },
+      onMoveLeftFromFirst = onMoveLeftToNav,
+      onSelect = { category = it },
+    )
+    if (category == SettingsCategory.About) {
+      // Display only (project rule): the panel takes no focus, so focus stays on the About chip.
+      SettingsAboutColumn(
+        modifier = Modifier
+          .padding(start = BiliSizing.TvSafeAreaHorizontalPadding, top = BiliSpacing.Xl)
+          .widthIn(max = BiliSizing.SettingsListMaxWidth),
+      )
+    } else {
       SettingsBehaviorColumn(
+        category = category,
         settings = settings,
         cacheSizeText = cacheSizeText,
         codecCapability = codecCapability,
-        listState = settingsListState,
         focusRequesters = settingFocusRequesters,
-        onSettingFocused = { itemIndex ->
-          lastFocusedSettingItem = itemIndex
-          rightPanel = if (itemIndex == SettingsItemAbout) {
-            SettingsRightPanel.About
-          } else {
-            SettingsRightPanel.HomeSections
-          }
-        },
-        onMoveSettingFocus = ::moveSettingFocus,
+        onSettingFocused = { itemIndex -> lastFocusedSettingItem = itemIndex },
         onMoveLeftToNav = onMoveLeftToNav,
         onVisualPerformanceModeChange = onVisualPerformanceModeChange,
-        liquidGlassCardsSupported = liquidGlassCardsSupported,
-        onLiquidGlassCardsEnabledChange = onLiquidGlassCardsEnabledChange,
-        onHomeThemeVariantChange = onHomeThemeVariantChange,
         onChineseTextVariantChange = onChineseTextVariantChange,
         onClearCache = onClearCache,
         onSeekPreviewSpritesEnabledChange = onSeekPreviewSpritesEnabledChange,
@@ -176,44 +159,41 @@ fun SettingsScreen(
         onAutoPlayRelatedVideoChange = onAutoPlayRelatedVideoChange,
         onAutoReturnHomeOnCompletionChange = onAutoReturnHomeOnCompletionChange,
         onShowClockChange = onShowClockChange,
-        onShowMiniProgressBarChange = onShowMiniProgressBarChange,
-        onAutoConfirmOnFocusChange = onAutoConfirmOnFocusChange,
+        onNavigationSelected = { showNavigation = true },
+        homeChannels = homeChannels,
+        onHomeChannelsSelected = { showHomeChannels = true },
         onAutoRefreshOnSwitchChange = onAutoRefreshOnSwitchChange,
-        onAboutSelected = {
-          rightPanel = SettingsRightPanel.About
-        },
-        modifier = Modifier.weight(1f),
+        modifier = Modifier
+          .padding(horizontal = BiliSizing.TvSafeAreaHorizontalPadding)
+          .padding(top = BiliSpacing.Lg)
+          .widthIn(max = BiliSizing.SettingsListMaxWidth)
+          .focusRequester(listEntryFocusRequester)
+          // Entering the list from the chip lands on the first row of the category.
+          .focusProperties { onEnter = { settingFocusRequesters[category.firstItem]?.requestFocus() } }
+          .focusGroup(),
       )
-      when (rightPanel) {
-        SettingsRightPanel.HomeSections -> SettingsHomeSectionsColumn(
-          settings = settings,
-          onMoveLeftToSettings = { focusSettingItem(lastFocusedSettingItem) },
-          onHomeSectionEnabledChange = onHomeSectionEnabledChange,
-          modifier = Modifier.weight(1f),
-        )
-        SettingsRightPanel.About -> SettingsAboutColumn(
-          modifier = Modifier.weight(1f),
-        )
-      }
     }
   }
+}
+
+internal enum class SettingsCategory(val titleRes: Int, val firstItem: Int) {
+  Playback(R.string.settings_playback_section, SettingsItemPlaybackQuality),
+  Interface(R.string.settings_interaction_section, SettingsItemNavigationTabs),
+  System(R.string.settings_performance_section, SettingsItemClearCache),
+  About(R.string.settings_about_title, SettingsItemClearCache),
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SettingsBehaviorColumn(
+  category: SettingsCategory,
   settings: AppSettings,
   cacheSizeText: String,
   codecCapability: CodecCapability,
-  listState: LazyListState,
   focusRequesters: Map<Int, FocusRequester>,
   onSettingFocused: (Int) -> Unit,
-  onMoveSettingFocus: (Int, Int) -> Boolean,
   onMoveLeftToNav: () -> Boolean,
   onVisualPerformanceModeChange: (AppVisualPerformanceMode) -> Unit,
-  liquidGlassCardsSupported: Boolean,
-  onLiquidGlassCardsEnabledChange: (Boolean) -> Unit,
-  onHomeThemeVariantChange: (HomeThemeVariant) -> Unit,
   onChineseTextVariantChange: (ChineseTextVariant) -> Unit,
   onClearCache: () -> Unit,
   onSeekPreviewSpritesEnabledChange: (Boolean) -> Unit,
@@ -225,44 +205,42 @@ private fun SettingsBehaviorColumn(
   onAutoPlayRelatedVideoChange: (Boolean) -> Unit,
   onAutoReturnHomeOnCompletionChange: (Boolean) -> Unit,
   onShowClockChange: (Boolean) -> Unit,
-  onShowMiniProgressBarChange: (Boolean) -> Unit,
-  onAutoConfirmOnFocusChange: (Boolean) -> Unit,
+  onNavigationSelected: () -> Unit,
+  homeChannels: HomeChannels?,
+  onHomeChannelsSelected: () -> Unit,
   onAutoRefreshOnSwitchChange: (Boolean) -> Unit,
-  onAboutSelected: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  CompositionLocalProvider(LocalBringIntoViewSpec provides SettingsBringIntoViewSpec) {
-    LazyColumn(
-      state = listState,
-      modifier = modifier.fillMaxSize(),
-      contentPadding = PaddingValues(bottom = BiliSpacing.Xxl),
-      verticalArrangement = Arrangement.spacedBy(BiliSpacing.Md),
+  val density = androidx.compose.ui.platform.LocalDensity.current
+  val bringIntoViewSpec = remember(density) {
+    with(density) { MarginBringIntoViewSpec(BiliSizing.DetailFocusTopMargin.toPx(), BiliSizing.DetailFocusBottomMargin.toPx()) }
+  }
+  CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoViewSpec) {
+    // At most nine rows per category, so a plain scrolling column; system focus search handles up/down.
+    Column(
+      modifier = modifier
+        .verticalScroll(rememberScrollState())
+        .padding(bottom = BiliSizing.TvSafeAreaVerticalPadding + BiliSpacing.Xxl),
+      verticalArrangement = Arrangement.spacedBy(BiliSpacing.Xs),
     ) {
-      item(key = "playback-header") {
-        SettingsSectionTitle(text = stringResource(R.string.settings_playback_section))
-      }
-      item(key = "playback-quality") {
+
+      if (category == SettingsCategory.Playback) {
         val qualityOptions = remember { PlaybackQualityPreference.entries.toList() }
         val effectivePreference = settings.playbackQualityPreference
-        SettingsOptionRow(
+        SettingsChoiceRow(
           title = stringResource(R.string.settings_playback_quality_title),
           description = stringResource(R.string.settings_playback_quality_description),
-          value = effectivePreference.qualityLabel(),
+          value = effectivePreference,
+        options = qualityOptions,
+        optionLabel = { it.qualityLabel() },
           modifier = Modifier
             .focusRequester(focusRequesters.getValue(SettingsItemPlaybackQuality))
-            .settingsBoundaryKeys(
-              itemIndex = SettingsItemPlaybackQuality,
-              onMoveSettingFocus = onMoveSettingFocus,
-              onMoveLeftToNav = onMoveLeftToNav,
-            ),
+            .settingsRowKeys(onMoveLeftToNav),
           onFocused = { onSettingFocused(SettingsItemPlaybackQuality) },
-          onClick = {
-            val currentIndex = qualityOptions.indexOf(effectivePreference).takeIf { it >= 0 } ?: 0
-            onPlaybackQualityPreferenceChange(qualityOptions[(currentIndex + 1) % qualityOptions.size])
-          },
+          onSelect = onPlaybackQualityPreferenceChange,
         )
       }
-      item(key = "playback-codec") {
+      if (category == SettingsCategory.Playback) {
         val codecOptions = remember(codecCapability) { codecCapability.playbackCodecOptions() }
         val configuredPreference = settings.playbackCodecPreference.takeIf { preference ->
           preference in codecOptions
@@ -272,334 +250,197 @@ private fun SettingsBehaviorColumn(
         } else {
           configuredPreference
         }
-        SettingsOptionRow(
+        SettingsChoiceRow(
           title = stringResource(R.string.settings_playback_codec_title),
           description = stringResource(R.string.settings_playback_codec_description),
-          value = effectivePreference.codecLabel(),
+          value = effectivePreference,
+        options = codecOptions,
+        optionLabel = { it.codecLabel() },
           modifier = Modifier
             .focusRequester(focusRequesters.getValue(SettingsItemPlaybackCodec))
-            .settingsBoundaryKeys(
-              itemIndex = SettingsItemPlaybackCodec,
-              onMoveSettingFocus = onMoveSettingFocus,
-              onMoveLeftToNav = onMoveLeftToNav,
-            ),
+            .settingsRowKeys(onMoveLeftToNav),
           onFocused = { onSettingFocused(SettingsItemPlaybackCodec) },
-          onClick = {
-            val currentIndex = codecOptions.indexOf(configuredPreference).takeIf { it >= 0 } ?: 0
-            onPlaybackCodecPreferenceChange(codecOptions[(currentIndex + 1) % codecOptions.size])
-          },
+          onSelect = onPlaybackCodecPreferenceChange,
         )
       }
-      item(key = "seek-preview-sprites") {
+      if (category == SettingsCategory.Playback) {
         SettingsToggleRow(
         title = stringResource(R.string.settings_seek_preview_sprites_title),
         description = stringResource(R.string.settings_seek_preview_sprites_description),
         checked = settings.seekPreviewSpritesEnabled,
         modifier = Modifier
           .focusRequester(focusRequesters.getValue(SettingsItemSeekPreviewSprites))
-          .settingsBoundaryKeys(
-            itemIndex = SettingsItemSeekPreviewSprites,
-            onMoveSettingFocus = onMoveSettingFocus,
-            onMoveLeftToNav = onMoveLeftToNav,
-          ),
+          .settingsRowKeys(onMoveLeftToNav),
         onFocused = { onSettingFocused(SettingsItemSeekPreviewSprites) },
         onCheckedChange = onSeekPreviewSpritesEnabledChange,
       )
     }
-    item(key = "air-jump-assistant") {
+    if (category == SettingsCategory.Playback) {
       SettingsToggleRow(
         title = stringResource(R.string.settings_air_jump_assistant_title),
         description = stringResource(R.string.settings_air_jump_assistant_description),
         checked = settings.airJumpAssistantEnabled,
         modifier = Modifier
           .focusRequester(focusRequesters.getValue(SettingsItemAirJumpAssistant))
-          .settingsBoundaryKeys(
-            itemIndex = SettingsItemAirJumpAssistant,
-            onMoveSettingFocus = onMoveSettingFocus,
-            onMoveLeftToNav = onMoveLeftToNav,
-          ),
+          .settingsRowKeys(onMoveLeftToNav),
         onFocused = { onSettingFocused(SettingsItemAirJumpAssistant) },
         onCheckedChange = onAirJumpAssistantEnabledChange,
       )
     }
-    item(key = "confirm-playback-exit") {
+    if (category == SettingsCategory.Playback) {
       SettingsToggleRow(
         title = stringResource(R.string.settings_confirm_playback_exit_title),
         description = stringResource(R.string.settings_confirm_playback_exit_description),
         checked = settings.confirmPlaybackExit,
         modifier = Modifier
           .focusRequester(focusRequesters.getValue(SettingsItemConfirmPlaybackExit))
-          .settingsBoundaryKeys(
-            itemIndex = SettingsItemConfirmPlaybackExit,
-            onMoveSettingFocus = onMoveSettingFocus,
-            onMoveLeftToNav = onMoveLeftToNav,
-          ),
+          .settingsRowKeys(onMoveLeftToNav),
         onFocused = { onSettingFocused(SettingsItemConfirmPlaybackExit) },
         onCheckedChange = onConfirmPlaybackExitChange,
       )
     }
-    item(key = "auto-play-next-episode") {
+    if (category == SettingsCategory.Playback) {
       SettingsToggleRow(
         title = stringResource(R.string.settings_auto_play_next_episode_title),
         description = stringResource(R.string.settings_auto_play_next_episode_description),
         checked = settings.autoPlayNextEpisode,
         modifier = Modifier
           .focusRequester(focusRequesters.getValue(SettingsItemAutoPlayNextEpisode))
-          .settingsBoundaryKeys(
-            itemIndex = SettingsItemAutoPlayNextEpisode,
-            onMoveSettingFocus = onMoveSettingFocus,
-            onMoveLeftToNav = onMoveLeftToNav,
-          ),
+          .settingsRowKeys(onMoveLeftToNav),
         onFocused = { onSettingFocused(SettingsItemAutoPlayNextEpisode) },
         onCheckedChange = onAutoPlayNextEpisodeChange,
       )
     }
-    item(key = "auto-play-related-video") {
+    if (category == SettingsCategory.Playback) {
       SettingsToggleRow(
         title = stringResource(R.string.settings_auto_play_related_video_title),
         description = stringResource(R.string.settings_auto_play_related_video_description),
         checked = settings.autoPlayRelatedVideo,
         modifier = Modifier
           .focusRequester(focusRequesters.getValue(SettingsItemAutoPlayRelatedVideo))
-          .settingsBoundaryKeys(
-            itemIndex = SettingsItemAutoPlayRelatedVideo,
-            onMoveSettingFocus = onMoveSettingFocus,
-            onMoveLeftToNav = onMoveLeftToNav,
-          ),
+          .settingsRowKeys(onMoveLeftToNav),
         onFocused = { onSettingFocused(SettingsItemAutoPlayRelatedVideo) },
         onCheckedChange = onAutoPlayRelatedVideoChange,
       )
     }
-    item(key = "auto-return-home-on-completion") {
+    if (category == SettingsCategory.Playback) {
       SettingsToggleRow(
         title = stringResource(R.string.settings_auto_return_home_on_completion_title),
         description = stringResource(R.string.settings_auto_return_home_on_completion_description),
         checked = settings.autoReturnHomeOnCompletion,
         modifier = Modifier
           .focusRequester(focusRequesters.getValue(SettingsItemAutoReturnHomeOnCompletion))
-          .settingsBoundaryKeys(
-            itemIndex = SettingsItemAutoReturnHomeOnCompletion,
-            onMoveSettingFocus = onMoveSettingFocus,
-            onMoveLeftToNav = onMoveLeftToNav,
-          ),
+          .settingsRowKeys(onMoveLeftToNav),
         onFocused = { onSettingFocused(SettingsItemAutoReturnHomeOnCompletion) },
         onCheckedChange = onAutoReturnHomeOnCompletionChange,
       )
     }
-    item(key = "show-clock") {
+    if (category == SettingsCategory.Playback) {
       SettingsToggleRow(
         title = stringResource(R.string.settings_show_clock_title),
         description = stringResource(R.string.settings_show_clock_description),
         checked = settings.showClock,
         modifier = Modifier
           .focusRequester(focusRequesters.getValue(SettingsItemShowClock))
-          .settingsBoundaryKeys(
-            itemIndex = SettingsItemShowClock,
-            onMoveSettingFocus = onMoveSettingFocus,
-            onMoveLeftToNav = onMoveLeftToNav,
-          ),
+          .settingsRowKeys(onMoveLeftToNav),
         onFocused = { onSettingFocused(SettingsItemShowClock) },
         onCheckedChange = onShowClockChange,
       )
     }
-    item(key = "show-mini-progress-bar") {
-      SettingsToggleRow(
-        title = stringResource(R.string.settings_show_mini_progress_bar_title),
-        description = stringResource(R.string.settings_show_mini_progress_bar_description),
-        checked = settings.showMiniProgressBar,
+
+    if (category == SettingsCategory.Interface) {
+      SettingsOptionRow(
+        title = stringResource(R.string.settings_navigation_title), description = "", value = "",
+        modifier = Modifier.focusRequester(focusRequesters.getValue(SettingsItemNavigationTabs))
+          .settingsRowKeys(onMoveLeftToNav),
+        onFocused = { onSettingFocused(SettingsItemNavigationTabs) }, onClick = onNavigationSelected,
+      )
+    }
+    if (category == SettingsCategory.Interface) {
+      val homeChannelsAvailable = homeChannels != null
+      SettingsOptionRow(
+        title = stringResource(R.string.settings_home_channels_title),
+        description = if (homeChannelsAvailable) {
+          stringResource(R.string.settings_home_channels_description)
+        } else {
+          stringResource(R.string.settings_home_channels_unsupported)
+        },
+        value = stringResource(
+          if (homeChannelsAvailable) R.string.settings_home_channels_manage
+          else R.string.settings_option_unavailable,
+        ),
         modifier = Modifier
-          .focusRequester(focusRequesters.getValue(SettingsItemShowMiniProgressBar))
-          .settingsBoundaryKeys(
-            itemIndex = SettingsItemShowMiniProgressBar,
-            onMoveSettingFocus = onMoveSettingFocus,
-            onMoveLeftToNav = onMoveLeftToNav,
-          ),
-        onFocused = { onSettingFocused(SettingsItemShowMiniProgressBar) },
-        onCheckedChange = onShowMiniProgressBarChange,
+          .focusRequester(focusRequesters.getValue(SettingsItemHomeChannels))
+          .then(if (homeChannelsAvailable) Modifier else Modifier.semantics { disabled() })
+          .settingsRowKeys(onMoveLeftToNav),
+        onFocused = { onSettingFocused(SettingsItemHomeChannels) },
+        onClick = { if (homeChannelsAvailable) onHomeChannelsSelected() },
       )
     }
-    item(key = "ui-header") {
-      SettingsSectionTitle(
-        text = stringResource(R.string.settings_interaction_section),
-        modifier = Modifier.padding(top = BiliSpacing.Lg),
-      )
-    }
-    item(key = "visual-performance-mode") {
+    if (category == SettingsCategory.Interface) {
       val performanceOptions = remember { AppVisualPerformanceMode.entries.toList() }
       val effectiveMode = settings.visualPerformanceMode
-      SettingsOptionRow(
+      SettingsChoiceRow(
         title = stringResource(R.string.settings_visual_performance_title),
         description = stringResource(R.string.settings_visual_performance_description),
-        value = effectiveMode.visualPerformanceLabel(),
+        value = effectiveMode,
+        options = performanceOptions,
+        optionLabel = { it.visualPerformanceLabel() },
         modifier = Modifier
           .focusRequester(focusRequesters.getValue(SettingsItemVisualPerformanceMode))
-          .settingsBoundaryKeys(
-            itemIndex = SettingsItemVisualPerformanceMode,
-            onMoveSettingFocus = onMoveSettingFocus,
-            onMoveLeftToNav = onMoveLeftToNav,
-        ),
+          .settingsRowKeys(onMoveLeftToNav),
         onFocused = { onSettingFocused(SettingsItemVisualPerformanceMode) },
-        onClick = {
-          val currentIndex = performanceOptions.indexOf(effectiveMode).takeIf { it >= 0 } ?: 0
-          onVisualPerformanceModeChange(performanceOptions[(currentIndex + 1) % performanceOptions.size])
-        },
+        onSelect = onVisualPerformanceModeChange,
       )
     }
-    item(key = "liquid-glass-cards") {
-      val liquidGlassEnabled = settings.visualPerformanceMode == AppVisualPerformanceMode.Refined && liquidGlassCardsSupported
-      SettingsToggleRow(
-        title = stringResource(R.string.settings_liquid_glass_cards_title),
-        description = if (liquidGlassCardsSupported) {
-          stringResource(R.string.settings_liquid_glass_cards_description)
-        } else {
-          stringResource(R.string.settings_liquid_glass_cards_unsupported_description)
-        },
-        checked = liquidGlassEnabled && settings.liquidGlassCardsEnabled,
-        enabled = liquidGlassEnabled,
-        modifier = Modifier
-          .focusRequester(focusRequesters.getValue(SettingsItemLiquidGlassCards))
-          .settingsBoundaryKeys(
-            itemIndex = SettingsItemLiquidGlassCards,
-            onMoveSettingFocus = onMoveSettingFocus,
-            onMoveLeftToNav = onMoveLeftToNav,
-          ),
-        onFocused = { onSettingFocused(SettingsItemLiquidGlassCards) },
-        onCheckedChange = onLiquidGlassCardsEnabledChange,
-      )
-    }
-    item(key = "home-theme-variant") {
-      val themeOptions = remember { HomeThemeVariant.entries.toList() }
-      val effectiveTheme = settings.homeThemeVariant
-      SettingsOptionRow(
-        title = stringResource(R.string.settings_home_theme_title),
-        description = stringResource(R.string.settings_home_theme_description),
-        value = effectiveTheme.homeThemeLabel(),
-        modifier = Modifier
-          .focusRequester(focusRequesters.getValue(SettingsItemHomeThemeVariant))
-          .settingsBoundaryKeys(
-            itemIndex = SettingsItemHomeThemeVariant,
-            onMoveSettingFocus = onMoveSettingFocus,
-            onMoveLeftToNav = onMoveLeftToNav,
-          ),
-        onFocused = { onSettingFocused(SettingsItemHomeThemeVariant) },
-        onClick = {
-          val currentIndex = themeOptions.indexOf(effectiveTheme).takeIf { it >= 0 } ?: 0
-          onHomeThemeVariantChange(themeOptions[(currentIndex + 1) % themeOptions.size])
-        },
-      )
-    }
-    item(key = "auto-confirm-on-focus") {
-      SettingsToggleRow(
-        title = stringResource(R.string.settings_auto_confirm_on_focus_title),
-        description = stringResource(R.string.settings_auto_confirm_on_focus_description),
-        checked = settings.autoConfirmOnFocus,
-        modifier = Modifier
-          .focusRequester(focusRequesters.getValue(SettingsItemAutoConfirmOnFocus))
-          .settingsBoundaryKeys(
-            itemIndex = SettingsItemAutoConfirmOnFocus,
-            onMoveSettingFocus = onMoveSettingFocus,
-            onMoveLeftToNav = onMoveLeftToNav,
-          ),
-        onFocused = { onSettingFocused(SettingsItemAutoConfirmOnFocus) },
-        onCheckedChange = onAutoConfirmOnFocusChange,
-      )
-    }
-    item(key = "auto-refresh-on-switch") {
+    if (category == SettingsCategory.Interface) {
       SettingsToggleRow(
         title = stringResource(R.string.settings_auto_refresh_on_switch_title),
         description = stringResource(R.string.settings_auto_refresh_on_switch_description),
-        checked = settings.autoConfirmOnFocus && settings.autoRefreshOnSwitch,
-        enabled = settings.autoConfirmOnFocus,
+        checked = settings.autoRefreshOnSwitch,
         modifier = Modifier
           .focusRequester(focusRequesters.getValue(SettingsItemAutoRefreshOnSwitch))
-          .settingsBoundaryKeys(
-            itemIndex = SettingsItemAutoRefreshOnSwitch,
-            onMoveSettingFocus = onMoveSettingFocus,
-            onMoveLeftToNav = onMoveLeftToNav,
-          ),
+          .settingsRowKeys(onMoveLeftToNav),
         onFocused = { onSettingFocused(SettingsItemAutoRefreshOnSwitch) },
         onCheckedChange = onAutoRefreshOnSwitchChange,
       )
     }
-    item(key = "system-header") {
-      SettingsSectionTitle(
-        text = stringResource(R.string.settings_performance_section),
-        modifier = Modifier.padding(top = BiliSpacing.Lg),
-      )
-    }
-    item(key = "clear-cache") {
+
+
+
+    if (category == SettingsCategory.System) {
       SettingsActionRow(
         title = stringResource(R.string.settings_clear_cache_title),
         description = stringResource(R.string.settings_clear_cache_description),
         value = cacheSizeText,
         modifier = Modifier
           .focusRequester(focusRequesters.getValue(SettingsItemClearCache))
-          .settingsBoundaryKeys(
-            itemIndex = SettingsItemClearCache,
-            onMoveSettingFocus = onMoveSettingFocus,
-            onMoveLeftToNav = onMoveLeftToNav,
-          ),
+          .settingsRowKeys(onMoveLeftToNav),
         onFocused = { onSettingFocused(SettingsItemClearCache) },
         onClick = onClearCache,
       )
     }
-    item(key = "chinese-text-variant") {
+    if (category == SettingsCategory.System) {
       val languageOptions = remember { ChineseTextVariant.entries.toList() }
       val effectiveVariant = settings.chineseTextVariant
-      SettingsOptionRow(
+      SettingsChoiceRow(
         title = stringResource(R.string.settings_language_title),
         description = stringResource(R.string.settings_language_description),
-        value = effectiveVariant.languageLabel(),
+        value = effectiveVariant,
+        options = languageOptions,
+        optionLabel = { it.languageLabel() },
         modifier = Modifier
           .focusRequester(focusRequesters.getValue(SettingsItemChineseTextVariant))
-          .settingsBoundaryKeys(
-            itemIndex = SettingsItemChineseTextVariant,
-            onMoveSettingFocus = onMoveSettingFocus,
-            onMoveLeftToNav = onMoveLeftToNav,
-          ),
+          .settingsRowKeys(onMoveLeftToNav),
         onFocused = { onSettingFocused(SettingsItemChineseTextVariant) },
-        onClick = {
-          val currentIndex = languageOptions.indexOf(effectiveVariant).takeIf { it >= 0 } ?: 0
-          onChineseTextVariantChange(languageOptions[(currentIndex + 1) % languageOptions.size])
-        },
+        onSelect = onChineseTextVariantChange,
       )
     }
-    item(key = "about") {
-      SettingsActionRow(
-        title = stringResource(R.string.settings_about_title),
-        description = stringResource(R.string.settings_about_description),
-        value = "",
-        modifier = Modifier
-          .focusRequester(focusRequesters.getValue(SettingsItemAbout))
-          .settingsBoundaryKeys(
-            itemIndex = SettingsItemAbout,
-            onMoveSettingFocus = onMoveSettingFocus,
-            onMoveLeftToNav = onMoveLeftToNav,
-          ),
-        onFocused = { onSettingFocused(SettingsItemAbout) },
-        onClick = onAboutSelected,
-      )
-    }
+
   }
   }
 }
 
-@Composable
-private fun SettingsSectionTitle(
-  text: String,
-  modifier: Modifier = Modifier,
-) {
-  val homeColors = LocalHomeColors.current
-  Text(
-    text = text,
-    color = homeColors.textSecondary,
-    fontSize = BiliTypography.SectionTitle,
-    fontWeight = FontWeight.Bold,
-    modifier = modifier,
-  )
-}
-
-private const val SettingsItemPlaybackHeader = 0
 private const val SettingsItemPlaybackQuality = 1
 private const val SettingsItemPlaybackCodec = 2
 private const val SettingsItemSeekPreviewSprites = 3
@@ -609,15 +450,12 @@ private const val SettingsItemAutoPlayNextEpisode = 6
 private const val SettingsItemAutoPlayRelatedVideo = 7
 private const val SettingsItemAutoReturnHomeOnCompletion = 8
 private const val SettingsItemShowClock = 9
-private const val SettingsItemShowMiniProgressBar = 10
-private const val SettingsItemVisualPerformanceMode = 12
-private const val SettingsItemLiquidGlassCards = 13
-private const val SettingsItemHomeThemeVariant = 14
-private const val SettingsItemAutoConfirmOnFocus = 15
-private const val SettingsItemAutoRefreshOnSwitch = 16
-private const val SettingsItemClearCache = 18
-private const val SettingsItemChineseTextVariant = 19
-private const val SettingsItemAbout = 20
+private const val SettingsItemNavigationTabs = 11
+private const val SettingsItemHomeChannels = 12
+private const val SettingsItemVisualPerformanceMode = 13
+private const val SettingsItemAutoRefreshOnSwitch = 15
+private const val SettingsItemClearCache = 17
+private const val SettingsItemChineseTextVariant = 18
 
 private val SettingsFocusableItems = listOf(
   SettingsItemPlaybackQuality,
@@ -629,18 +467,10 @@ private val SettingsFocusableItems = listOf(
   SettingsItemAutoPlayRelatedVideo,
   SettingsItemAutoReturnHomeOnCompletion,
   SettingsItemShowClock,
-  SettingsItemShowMiniProgressBar,
+  SettingsItemNavigationTabs,
+  SettingsItemHomeChannels,
   SettingsItemVisualPerformanceMode,
-  SettingsItemLiquidGlassCards,
-  SettingsItemHomeThemeVariant,
-  SettingsItemAutoConfirmOnFocus,
   SettingsItemAutoRefreshOnSwitch,
   SettingsItemClearCache,
   SettingsItemChineseTextVariant,
-  SettingsItemAbout,
 )
-
-private enum class SettingsRightPanel {
-  HomeSections,
-  About,
-}

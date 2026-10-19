@@ -17,22 +17,8 @@ enum class AppVisualPerformanceMode(val key: String) {
   }
 }
 
-enum class HomeThemeVariant(val key: String) {
-  Pink("pink"),
-  Black("black"),
-  Gray("gray"),
-  BlueGray("blue_gray");
-
-  companion object {
-    fun fromKey(key: String?): HomeThemeVariant {
-      return entries.firstOrNull { theme -> theme.key == key } ?: Pink
-    }
-  }
-}
-
 data class AppSettings(
   val visualPerformanceMode: AppVisualPerformanceMode = AppVisualPerformanceMode.Balanced,
-  val homeThemeVariant: HomeThemeVariant = HomeThemeVariant.Pink,
   val chineseTextVariant: ChineseTextVariant = ChineseTextVariant.Simplified,
   val playbackQualityPreference: PlaybackQualityPreference = PlaybackQualityPreference.Highest,
   val playbackCodecPreference: PlaybackCodecPreference = PlaybackCodecPreference.Auto,
@@ -43,10 +29,10 @@ data class AppSettings(
   val autoPlayRelatedVideo: Boolean = false,
   val autoReturnHomeOnCompletion: Boolean = false,
   val showClock: Boolean = true,
-  val showMiniProgressBar: Boolean = true,
+  val navigationTabs: List<String> = emptyList(),
+  val personalPageOrder: List<String> = emptyList(),
   val autoConfirmOnFocus: Boolean = false,
   val autoRefreshOnSwitch: Boolean = false,
-  val liquidGlassCardsEnabled: Boolean = false,
   val enabledHomeSections: Set<HomeSection> = HomeSection.DefaultOrder.toSet(),
 ) {
   val lowSpecMode: Boolean
@@ -70,7 +56,6 @@ data class AppPerformancePolicy(
   val focusedCoverBlurEnabled: Boolean,
   val refinedVisualEffectsEnabled: Boolean,
   val cinematicVisualEffectsEnabled: Boolean,
-  val liquidGlassCardsEnabled: Boolean,
 ) {
   companion object {
     val Balanced = AppPerformancePolicy(
@@ -78,8 +63,8 @@ data class AppPerformancePolicy(
       visualPerformanceMode = AppVisualPerformanceMode.Balanced,
       motionEnabled = true,
       smoothScrollingEnabled = true,
-      videoThumbnailWidthPx = 640,
-      videoThumbnailHeightPx = 360,
+      videoThumbnailWidthPx = 512,
+      videoThumbnailHeightPx = 288,
       videoThumbnailRgb565Enabled = false,
       ownerAvatarSizePx = 96,
       ownerAvatarRgb565Enabled = false,
@@ -90,7 +75,6 @@ data class AppPerformancePolicy(
       focusedCoverBlurEnabled = false,
       refinedVisualEffectsEnabled = true,
       cinematicVisualEffectsEnabled = false,
-      liquidGlassCardsEnabled = false,
     )
 
     val Refined = AppPerformancePolicy(
@@ -98,8 +82,8 @@ data class AppPerformancePolicy(
       visualPerformanceMode = AppVisualPerformanceMode.Refined,
       motionEnabled = true,
       smoothScrollingEnabled = true,
-      videoThumbnailWidthPx = 640,
-      videoThumbnailHeightPx = 360,
+      videoThumbnailWidthPx = 512,
+      videoThumbnailHeightPx = 288,
       videoThumbnailRgb565Enabled = false,
       ownerAvatarSizePx = 96,
       ownerAvatarRgb565Enabled = false,
@@ -110,7 +94,6 @@ data class AppPerformancePolicy(
       focusedCoverBlurEnabled = true,
       refinedVisualEffectsEnabled = true,
       cinematicVisualEffectsEnabled = true,
-      liquidGlassCardsEnabled = false,
     )
 
     val LowSpec = AppPerformancePolicy(
@@ -130,7 +113,6 @@ data class AppPerformancePolicy(
       focusedCoverBlurEnabled = false,
       refinedVisualEffectsEnabled = false,
       cinematicVisualEffectsEnabled = false,
-      liquidGlassCardsEnabled = false,
     )
 
     private val ConstrainedTv = Balanced.copy(
@@ -160,13 +142,13 @@ data class AppPerformancePolicy(
         return when (settings.visualPerformanceMode) {
           AppVisualPerformanceMode.Smooth -> LowSpec
           AppVisualPerformanceMode.Balanced -> ConstrainedTv.copy(visualPerformanceMode = AppVisualPerformanceMode.Balanced)
-          AppVisualPerformanceMode.Refined -> Refined.copy(liquidGlassCardsEnabled = settings.liquidGlassCardsEnabled)
+          AppVisualPerformanceMode.Refined -> Refined
         }
       }
       return when (settings.visualPerformanceMode) {
         AppVisualPerformanceMode.Smooth -> LowSpec
         AppVisualPerformanceMode.Balanced -> Balanced
-        AppVisualPerformanceMode.Refined -> Refined.copy(liquidGlassCardsEnabled = settings.liquidGlassCardsEnabled)
+        AppVisualPerformanceMode.Refined -> Refined
       }
     }
   }

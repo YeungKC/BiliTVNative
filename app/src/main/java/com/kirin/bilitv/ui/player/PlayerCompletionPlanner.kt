@@ -1,6 +1,7 @@
 package com.kirin.bilitv.ui.player
 
 import com.kirin.bilitv.core.model.VideoSummary
+import com.kirin.bilitv.core.player.withEpisode
 import com.kirin.bilitv.core.player.PlaybackRequest
 import com.kirin.bilitv.core.player.PlaybackVideoMetadata
 
@@ -18,14 +19,7 @@ internal fun PlaybackRequest.nextEpisodeCompletion(
     episode.cid == cid || (historyPage > 0 && episode.page == historyPage)
   }
   val nextEpisode = pages.getOrNull(currentIndex + 1) ?: return null
-  val nextRequest = copy(
-    cid = nextEpisode.cid,
-    startPositionMs = 0L,
-    preferredQualityId = selectedQualityId,
-    forceStartPosition = true,
-    historyPage = nextEpisode.page,
-    advanceToNextHistoryEpisode = false,
-  )
+  val nextRequest = withEpisode(nextEpisode).copy(preferredQualityId = selectedQualityId)
   return PlayerNextEpisodeCompletion(
     request = nextRequest,
     title = nextEpisode.title.ifBlank { nextRequest.title },

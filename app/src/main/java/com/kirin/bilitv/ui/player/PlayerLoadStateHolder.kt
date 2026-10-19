@@ -1,17 +1,23 @@
 package com.kirin.bilitv.ui.player
 
 import android.util.Log
+import androidx.annotation.StringRes
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.media3.common.ParserException
+import androidx.media3.common.PlaybackException
+import com.kirin.bilitv.R
 import com.kirin.bilitv.core.player.PlaybackCodecPreference
 import com.kirin.bilitv.core.player.PlaybackInfo
 import com.kirin.bilitv.core.player.PlaybackQuality
 import com.kirin.bilitv.core.player.PlaybackQualityPreference
 import com.kirin.bilitv.core.player.PlaybackRepository
+import com.kirin.bilitv.core.player.withEpisode
 import com.kirin.bilitv.core.player.PlaybackRequest
 import com.kirin.bilitv.core.player.PlaybackTrack
 import com.kirin.bilitv.core.player.PlaybackVideoMetadata
+import com.kirin.bilitv.core.player.manifestBaseUrls
 import kotlinx.coroutines.CancellationException
 
 internal data class PlayerLoadViewState(
@@ -21,6 +27,7 @@ internal data class PlayerLoadViewState(
   val metadata: PlaybackVideoMetadata?,
   val selectedQuality: PlaybackQuality?,
   val retryToken: Long,
+  val retryRequest: PlaybackRequest? = null,
 )
 
 internal sealed interface PlayerScreenState {
@@ -32,18 +39,63 @@ internal sealed interface PlayerScreenState {
   data class Failed(val message: String) : PlayerScreenState
 }
 
+@StringRes
+internal fun playerPlaybackErrorMessageResId(errorCode: Int): Int {
+  return when (errorCode) {
+    PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+    PlaybackException.ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED,
+    -> R.string.player_error_network
+
+    PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
+    PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+    PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+    PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
+    PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
+    -> R.string.player_error_http
+
+    PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+    PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+    PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
+    -> R.string.player_error_parser
+
+    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+    PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+    PlaybackException.ERROR_CODE_DECODING_FAILED,
+    PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+    PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+    PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED,
+    -> R.string.player_error_decoder
+
+    PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+    PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
+    PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_INIT_FAILED,
+    PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED,
+    -> R.string.player_error_audio
+
+    else -> R.string.player_error_unknown
+  }
+}
+
 internal class PlayerLoadStateHolder(
   initialRequest: PlaybackRequest,
   private val playbackRepository: PlaybackRepository,
+  initialMetadata: PlaybackVideoMetadata? = null,
 ) {
+  private var playbackRecoveryUsed = false
+
   var viewState by mutableStateOf(
     PlayerLoadViewState(
       activeRequest = initialRequest,
       displayRequest = initialRequest,
       screenState = PlayerScreenState.Loading,
-      metadata = null,
+      metadata = initialMetadata?.takeIf { it.bvid == initialRequest.bvid &&
+        (initialRequest.episodeId == 0L || it.pages.any { page -> page.episodeId == initialRequest.episodeId }) },
       selectedQuality = null,
       retryToken = 0L,
+      retryRequest = null,
     ),
   )
     private set
@@ -53,11 +105,13 @@ internal class PlayerLoadStateHolder(
     qualityPreference: PlaybackQualityPreference,
     missingCidMessage: String,
     emptyTracksMessage: String,
+    describeError: (Exception) -> String = { it.message.orEmpty() },
   ): PlayerScreenState.Ready? {
     val loadRequest = viewState.activeRequest
-    viewState = viewState.copy(screenState = PlayerScreenState.Loading)
+    val preferBackupUrls = playbackRecoveryUsed
+    viewState = viewState.copy(screenState = PlayerScreenState.Loading, retryRequest = null)
     return try {
-      val videoMetadata = fetchVideoMetadata(loadRequest)
+      val videoMetadata = viewState.metadata ?: fetchVideoMetadata(loadRequest)
       if (viewState.activeRequest != loadRequest) return null
       viewState = viewState.copy(metadata = videoMetadata)
 
@@ -87,11 +141,12 @@ internal class PlayerLoadStateHolder(
       if (viewState.activeRequest != loadRequest) return null
       viewState = viewState.copy(displayRequest = resolvedRequest)
 
-      val info = playbackRepository.getPlaybackInfo(
+      val fetchedInfo = playbackRepository.getPlaybackInfo(
         request = resolvedRequest,
         codecPreference = codecPreference,
         qualityPreference = qualityPreference,
       )
+      val info = if (preferBackupUrls) fetchedInfo.preferBackupUrls() else fetchedInfo
       if (info.videoTracks.isEmpty() || info.audioTracks.isEmpty()) {
         fail(emptyTracksMessage)
         return null
@@ -117,33 +172,62 @@ internal class PlayerLoadStateHolder(
     } catch (error: CancellationException) {
       throw error
     } catch (error: Exception) {
-      fail(error.message.orEmpty())
+      fail(describeError(error))
       null
     }
   }
 
   fun retry() {
+    val retryRequest = viewState.retryRequest
     viewState = viewState.copy(
+      activeRequest = retryRequest ?: viewState.activeRequest,
+      displayRequest = retryRequest ?: viewState.displayRequest,
       screenState = PlayerScreenState.Loading,
       retryToken = viewState.retryToken + 1L,
+      retryRequest = null,
     )
   }
 
   fun fail(message: String) {
-    viewState = viewState.copy(screenState = PlayerScreenState.Failed(message))
+    viewState = viewState.copy(
+      screenState = PlayerScreenState.Failed(message),
+      retryRequest = null,
+    )
+  }
+
+  fun failPlayback(message: String, positionMs: Long, error: PlaybackException? = null) {
+    val readyState = viewState.screenState as? PlayerScreenState.Ready ?: return
+    val retryRequest = viewState.displayRequest.withPlaybackRetry(
+      cid = readyState.info.cid,
+      positionMs = positionMs,
+      preferredQualityId = viewState.selectedQuality?.id,
+    )
+    viewState = viewState.copy(
+      screenState = PlayerScreenState.Failed(message),
+      retryRequest = retryRequest,
+    )
+    // One automatic reload per request: a fresh playurl, backup mirror first, same position.
+    if (!playbackRecoveryUsed && (error?.isInvalidNalLength() == true || error?.isNetworkLoadError() == true)) {
+      playbackRecoveryUsed = true
+      retry()
+    }
   }
 
   fun startPlaybackRequest(nextRequest: PlaybackRequest, clearMetadata: Boolean) {
+    playbackRecoveryUsed = false
     viewState = viewState.copy(
       activeRequest = nextRequest,
       displayRequest = nextRequest,
       screenState = PlayerScreenState.Loading,
-      metadata = if (clearMetadata) null else viewState.metadata,
+      metadata = if (clearMetadata || nextRequest.bvid != viewState.activeRequest.bvid ||
+        nextRequest.episodeId != viewState.activeRequest.episodeId) null else viewState.metadata,
       selectedQuality = if (nextRequest.preferredQualityId == null) null else viewState.selectedQuality,
+      retryRequest = null,
     )
   }
 
   fun selectQuality(quality: PlaybackQuality, startPositionMs: Long) {
+    playbackRecoveryUsed = false
     viewState = viewState.copy(
       activeRequest = viewState.activeRequest.copy(
         startPositionMs = startPositionMs,
@@ -151,6 +235,7 @@ internal class PlayerLoadStateHolder(
       ),
       screenState = PlayerScreenState.Loading,
       selectedQuality = quality,
+      retryRequest = null,
     )
   }
 
@@ -194,6 +279,39 @@ internal class PlayerLoadStateHolder(
   }
 }
 
+private fun PlaybackException.isNetworkLoadError(): Boolean =
+  errorCode in PlaybackException.ERROR_CODE_IO_UNSPECIFIED..PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
+
+private fun PlaybackException.isInvalidNalLength(): Boolean {
+  if (errorCode != PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED) {
+    return false
+  }
+  var cause: Throwable? = this
+  while (cause != null) {
+    if (cause is ParserException && cause.message?.startsWith("Invalid NAL length") == true) {
+      return true
+    }
+    cause = cause.cause
+  }
+  return false
+}
+
+private fun PlaybackInfo.preferBackupUrls(): PlaybackInfo {
+  return copy(
+    videoTracks = videoTracks.map(PlaybackTrack::preferBackupUrl),
+    audioTracks = audioTracks.map(PlaybackTrack::preferBackupUrl),
+  )
+}
+
+private fun PlaybackTrack.preferBackupUrl(): PlaybackTrack {
+  val urls = manifestBaseUrls()
+  val preferredBackup = urls.drop(1).firstOrNull() ?: return this
+  return copy(
+    baseUrl = preferredBackup,
+    backupUrls = urls.filterNot { url -> url == preferredBackup },
+  )
+}
+
 private fun PlaybackRequest.withNextHistoryEpisodeIfNeeded(
   metadata: PlaybackVideoMetadata?,
 ): PlaybackRequest {
@@ -202,17 +320,25 @@ private fun PlaybackRequest.withNextHistoryEpisodeIfNeeded(
     (historyPage > 0 && episode.page == historyPage) || (cid > 0L && episode.cid == cid)
   }
   val nextEpisode = metadata.pages.getOrNull(currentIndex + 1) ?: return this
-  return copy(
-    cid = nextEpisode.cid,
-    startPositionMs = 0L,
-    forceStartPosition = true,
-    historyPage = nextEpisode.page,
-    advanceToNextHistoryEpisode = false,
-  )
+  return withEpisode(nextEpisode)
 }
 
 private fun PlaybackRequest.canUseLatestSavedProgress(): Boolean {
   return bvid.isNotBlank() && preferredQualityId == null && !forceStartPosition
+}
+
+internal fun PlaybackRequest.withPlaybackRetry(
+  cid: Long,
+  positionMs: Long,
+  preferredQualityId: Int?,
+): PlaybackRequest {
+  return copy(
+    cid = cid.takeIf { it > 0L } ?: this.cid,
+    startPositionMs = positionMs.coerceAtLeast(0L),
+    preferredQualityId = preferredQualityId ?: this.preferredQualityId,
+    forceStartPosition = true,
+    advanceToNextHistoryEpisode = false,
+  )
 }
 
 private fun PlaybackVideoMetadata?.hasEpisodeCid(cid: Long): Boolean {

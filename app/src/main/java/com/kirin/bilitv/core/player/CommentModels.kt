@@ -8,4 +8,7 @@ data class PlayerComment(
   val likeCount: Int,
   val replyCount: Int,
   val ctime: Long,
+  val pictures: List<String> = emptyList(),
+  val references: Map<String, String> = emptyMap(),
+  val replies: List<PlayerComment> = emptyList(),
 )

@@ -37,7 +37,15 @@ internal class RecommendViewModel(
     val activeSectionKey = current.activeSectionKey
       .takeIf { key -> key in sectionKeys }
       ?: selectedSectionKey
-
+    current.sections
+      .asSequence()
+      .map { section -> section.key }
+      .filter { key -> key !in sectionKeys }
+      .forEach { key ->
+        firstPageJobs.remove(key)?.cancel()
+        nextPageJobs.remove(key)?.cancel()
+        firstPageRequestIds.remove(key)
+      }
     val nextState = current.copy(
       sections = sections,
       selectedSectionKey = selectedSectionKey,
@@ -54,6 +62,16 @@ internal class RecommendViewModel(
         refreshKey = nextState.sectionRefreshKeys[activeSectionKey] ?: 0,
       )
     }
+  }
+  fun loadSectionIfNeeded(section: HomeSection) {
+    val current = _viewState.value
+    if (!section.isVisible(current) || current.sectionStates.containsKey(section.key)) {
+      return
+    }
+    requestFirstPage(
+      section = section,
+      refreshKey = current.sectionRefreshKeys[section.key] ?: 0,
+    )
   }
 
   fun previewSection(section: HomeSection) {
@@ -142,6 +160,9 @@ internal class RecommendViewModel(
           },
         )
         val latest = _viewState.value
+        if (!section.isVisible(latest)) {
+          return@launch
+        }
         val latestState = latest.sectionStates[section.key] as? RecommendState.Success
           ?: return@launch
         if (
@@ -212,7 +233,10 @@ internal class RecommendViewModel(
         RecommendState.Failed(error.message.orEmpty())
       }
 
-      if (firstPageRequestIds[section.key] != requestId) {
+      if (
+        firstPageRequestIds[section.key] != requestId ||
+        !section.isVisible()
+      ) {
         return@launch
       }
       val latest = _viewState.value

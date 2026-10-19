@@ -1,10 +1,28 @@
 package com.kirin.bilitv.ui.home
 
+import com.kirin.bilitv.ui.common.SkeletonVideoCard
+import com.kirin.bilitv.ui.theme.LocalHomeColors
+import com.kirin.bilitv.ui.common.buildScrimBitmap
+import com.kirin.bilitv.ui.common.ScrimStop
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.lazy.layout.NestedPrefetchScope
+import androidx.compose.foundation.lazy.layout.LazyLayoutPrefetchState
+import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
+import androidx.compose.foundation.lazy.LazyListPrefetchScope
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -114,15 +132,33 @@ internal fun TvVideoGrid(
   cardMode: VideoCardMode = VideoCardMode.Standard,
   requestInitialFocus: Boolean = false,
   onInitialFocusRequested: () -> Unit = {},
-  onMoveUpFromFirstRow: () -> Boolean = { true },
+  onMoveUpFromFirstRow: () -> Boolean = com.kirin.bilitv.ui.focus.LocalContentTopExit.current,
   onBackKey: (() -> Boolean)? = null,
-  horizontalPadding: Dp = BiliSizing.VideoGridHorizontalPadding,
+  horizontalPadding: Dp = BiliSizing.TvSafeAreaHorizontalPadding,
   topPadding: Dp = BiliFocus.ScrollInset,
+  headerContent: (@Composable () -> Unit)? = null,
   topBleed: Dp = 0.dp,
   keyFactory: (Int, VideoSummary) -> Any = { _, video -> video.bvid },
 ) {
-  val columns = BiliSizing.VideoGridColumns
+  BoxWithConstraints(modifier = modifier) {
+  // Every grid keeps room above the first row for the focused card's scale, lift and ring; callers that
+  // pass a smaller bleed get it topped up, with the same amount added to padding so content stays put.
+  val gridTopBleed = maxOf(topBleed, BiliFocus.GridFocusBleed)
+  val canvasColor = LocalHomeColors.current.backgroundTop
+  val topFade = remember(canvasColor) {
+    buildScrimBitmap(canvasColor, horizontal = emptyList(), vertical = listOf(ScrimStop(0f, 1f), ScrimStop(0.4f, 1f), ScrimStop(1f, 0f)))
+  }
+  // Bleed is only applied without a header (see topBleedPx), so only then does padding need the top-up.
+  val gridTopPadding = if (headerContent == null) topPadding + (gridTopBleed - topBleed) else topPadding
+  val columns = BiliSizing.videoGridColumnsForWidth(maxWidth)
   val rowCount = (videos.size + columns - 1) / columns
+  val headerItemCount = if (headerContent == null) 0 else 1
+  // Callers rebuild these lambdas on every recomposition (e.g. each focus step). Capturing the holders keeps
+  // the LazyColumn content lambda identical, so the list and its rows skip instead of all recomposing.
+  val currentHeaderContent = rememberUpdatedState(headerContent)
+  val currentKeyFactory = rememberUpdatedState(keyFactory)
+  val tvStartPadding = horizontalPadding
+  val tvEndPadding = horizontalPadding
   val restoreTargetTracker = remember { TvGridFocusRestoreTargetTracker() }
   val frozenRestoreTargetIndex = restoreTargetTracker.targetIndex(
     requestKey = restoreFocusRequestKey,
@@ -134,17 +170,39 @@ internal fun TvVideoGrid(
   } else {
     restoreTargetIndex / columns
   }
-  val listState = rememberLazyListState(initialFirstVisibleItemIndex = restoreTargetRow)
+  val initialFirstVisibleItemIndex = when {
+    videos.isEmpty() || (headerItemCount > 0 && restoreFocusRequestKey <= 0) -> 0
+    else -> restoreTargetRow + headerItemCount
+  }
+  // A fresh grid (page switch, return from detail) builds one visible row per frame: composing a whole
+  // screen of cards at once is a 50 ms+ frame on the target TV. Rows appear top-down within ~4 frames.
+  val revealStartRow = remember { (initialFirstVisibleItemIndex - headerItemCount).coerceAtLeast(0) }
+  var revealedRows by remember { mutableIntStateOf(1) }
+  LaunchedEffect(Unit) {
+    while (revealedRows < TvGridRevealRows) {
+      withFrameNanos { }
+      revealedRows++
+    }
+  }
+  val listState = rememberLazyListState(
+    initialFirstVisibleItemIndex = initialFirstVisibleItemIndex,
+    prefetchStrategy = remember { TvGridPrefetchStrategy(TvGridPrefetchRows) },
+  )
   val coroutineScope = rememberCoroutineScope()
   val performancePolicy = LocalBiliPerformancePolicy.current
   val density = LocalDensity.current
-  val topBleedPx = with(density) { topBleed.roundToPx() }
-  val focusScrollInsetPx = with(density) { topPadding.roundToPx() }
-  val focusedRowTopPaddingPx = with(density) { BiliFocus.FocusedRowTopPadding.roundToPx() }
-  val videoCardFallbackHeightPx = with(density) { BiliSizing.VideoCardMinHeight.roundToPx() }
-  val itemFocusRequesters = remember(videos.size) {
-    List(videos.size) { FocusRequester() }
+  val topBleedPx = if (headerItemCount == 0) {
+    with(density) { gridTopBleed.roundToPx() }
+  } else {
+    0
   }
+  val focusScrollInsetPx = with(density) { gridTopPadding.roundToPx() }
+  // A scrolled focused row sits below the (clipped) bleed and the top fade, plus room for its focus overflow.
+  val focusedRowTopPaddingPx = topBleedPx + with(density) { (BiliSizing.ContentTopFadeHeight + BiliFocus.FocusedRowTopPadding).roundToPx() }
+  val videoCardFallbackHeightPx = with(density) { BiliSizing.VideoCardMinHeight.roundToPx() }
+  // Grows with the list instead of being rebuilt, so loading more pages keeps every card's requester stable.
+  val itemFocusRequesters = remember { ArrayList<FocusRequester>() }
+  while (itemFocusRequesters.size < videos.size) itemFocusRequesters += FocusRequester()
   var focusScrollJob by remember { mutableStateOf<Job?>(null) }
   var focusedIndex by remember { mutableIntStateOf(-1) }
   var navigationEntryTargetIndex by remember { mutableIntStateOf(0) }
@@ -156,15 +214,22 @@ internal fun TvVideoGrid(
     else -> BiliFocus.CardScale
   }
 
+  PrecomputeCardTexts(videos, cardMode)
   VideoThumbnailPrefetcher(
     videos = videos,
-    focusedIndex = if (focusedIndex >= 0) focusedIndex else restoredFocusIndex,
-    enabled = !rowScrollActive,
+    focusedIndex = { if (focusedIndex >= 0) focusedIndex else restoredFocusIndex },
+    enabled = { !rowScrollActive },
   )
 
-  LaunchedEffect(listState, videos.size, topBleedPx) {
+  // The entry card only matters when focus comes back from the navigation bar, so it is frozen while the grid
+  // holds focus; otherwise every scrolled row would flip it and recompose two rows per D-pad step.
+  var gridFocused by remember { mutableStateOf(false) }
+  LaunchedEffect(listState, videos.size, topBleedPx, headerItemCount) {
     snapshotFlow {
-      listState.navigationEntryRow(topBleedPx)
+      if (gridFocused) null else listState.navigationEntryRow(
+        topBleedPx = topBleedPx,
+        headerItemCount = headerItemCount,
+      )
     }
       .distinctUntilChanged()
       .collect { row ->
@@ -176,14 +241,26 @@ internal fun TvVideoGrid(
 
   suspend fun scrollRow(row: Int, smoothScroll: Boolean) {
     listState.scrollRowIntoStablePosition(
-      row = row,
-      totalRows = rowCount,
+      itemIndex = row + headerItemCount,
+      totalItems = rowCount + headerItemCount,
       fallbackItemHeightPx = videoCardFallbackHeightPx,
       scrollInsetPx = focusScrollInsetPx,
       focusedRowTopPaddingPx = focusedRowTopPaddingPx,
       focusScale = focusScale,
       smoothScroll = smoothScroll,
     )
+  }
+
+  suspend fun scrollHeaderIntoView(smoothScroll: Boolean) {
+    if (headerItemCount == 0) {
+      return
+    }
+    if (smoothScroll) {
+      listState.animateScrollToItem(0)
+    } else {
+      listState.scrollToItem(0)
+    }
+    withFrameNanos { }
   }
 
   LaunchedEffect(restoreFocusRequestKey, videos.size) {
@@ -205,20 +282,22 @@ internal fun TvVideoGrid(
     onRestoreFocusHandled(restoreFocusRequestKey)
   }
 
-  LaunchedEffect(videos.size, requestInitialFocus) {
+  LaunchedEffect(videos.size, headerItemCount, requestInitialFocus) {
     if (requestInitialFocus && videos.isNotEmpty()) {
       withFrameNanos { }
-      runCatching {
+      val focused = runCatching {
         firstItemFocusRequester.requestFocus()
+      }.getOrDefault(false)
+      if (focused) {
+        onInitialFocusRequested()
       }
-      onInitialFocusRequested()
     }
   }
 
   fun focusItem(index: Int): Boolean {
     return runCatching {
       itemFocusRequesters[index].requestFocus()
-    }.isSuccess
+    }.getOrDefault(false)
   }
 
   fun commitFocusedItem(index: Int) {
@@ -255,6 +334,26 @@ internal fun TvVideoGrid(
     }
   }
 
+  fun scrollThenMoveUpFromFirstRow(): Boolean {
+    if (headerItemCount == 0) {
+      return onMoveUpFromFirstRow()
+    }
+    focusScrollJob?.cancel()
+    val scrollGeneration = ++rowScrollGeneration
+    rowScrollActive = true
+    focusScrollJob = coroutineScope.launch {
+      try {
+        scrollHeaderIntoView(smoothScroll = performancePolicy.smoothScrollingEnabled)
+        onMoveUpFromFirstRow()
+      } finally {
+        if (rowScrollGeneration == scrollGeneration) {
+          rowScrollActive = false
+        }
+      }
+    }
+    return true
+  }
+
   fun moveFocus(fromIndex: Int, direction: Key): Boolean {
     val currentRow = fromIndex / columns
     val currentColumn = fromIndex % columns
@@ -263,7 +362,7 @@ internal fun TvVideoGrid(
 
     if (direction == Key.DirectionUp && currentRow == 0) {
       commitFocusedItem(fromIndex)
-      return onMoveUpFromFirstRow()
+      return scrollThenMoveUpFromFirstRow()
     }
     if (direction == Key.DirectionLeft && currentColumn == 0) {
       commitFocusedItem(fromIndex)
@@ -286,11 +385,60 @@ internal fun TvVideoGrid(
     return true
   }
 
+  // Card callbacks read the newest logic through these holders; the per-index lambdas never change,
+  // so a page append does not recompose every visible card.
+  val latestCardKey = rememberUpdatedState<(Int, androidx.compose.ui.input.key.KeyEvent) -> Boolean> { index, event ->
+    if (event.type != KeyEventType.KeyDown) {
+      false
+    } else {
+      when (event.key) {
+        Key.Back -> onBackKey?.invoke() ?: false
+        Key.DirectionUp,
+        Key.DirectionDown,
+        Key.DirectionLeft,
+        Key.DirectionRight -> moveFocus(index, event.key)
+        else -> false
+      }
+    }
+  }
+  val latestCardFocused = rememberUpdatedState<(Int) -> Unit> { index ->
+    focusedIndex = index
+    commitFocusedItem(index)
+    if (index.shouldLoadMore(totalItems = videos.size, threshold = performancePolicy.loadMoreFocusThreshold)) {
+      onLoadMore()
+    }
+  }
+  val latestCardClick = rememberUpdatedState<(Int) -> Unit> { index ->
+    commitFocusedItem(index)
+    videos.getOrNull(index)?.let(onVideoSelected)
+  }
+
+
   CompositionLocalProvider(LocalBringIntoViewSpec provides TvGridBringIntoViewSpec) {
     LazyColumn(
       state = listState,
-      modifier = modifier
+      modifier = Modifier
         .fillMaxSize()
+        .onFocusChanged { gridFocused = it.hasFocus }
+        // The bleed above the first row is only for the focused card's overflow at rest; once scrolled,
+        // clip it so the previous row never peeks out above the grid.
+        .drawWithContent {
+          val scrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+          if (scrolled && topBleedPx > 0) {
+            // This modifier sits outside the bleed layout, so the bleed area is everything above y = 0 here.
+            clipRect(top = 0f) { this@drawWithContent.drawContent() }
+          } else {
+            drawContent()
+          }
+          // Fade the row that scrolls past the top edge instead of showing half-cut text (every grid page).
+          if (scrolled) {
+            drawImage(
+              image = topFade,
+              dstSize = IntSize(size.width.roundToInt(), BiliSizing.ContentTopFadeHeight.roundToPx()),
+              filterQuality = FilterQuality.Low,
+            )
+          }
+        }
         .layout { measurable, constraints ->
           if (topBleedPx <= 0) {
             val placeable = measurable.measure(constraints)
@@ -317,31 +465,55 @@ internal fun TvVideoGrid(
           }
         },
       contentPadding = PaddingValues(
-        start = horizontalPadding,
-        top = topPadding,
-        end = horizontalPadding,
-        bottom = BiliSizing.VideoGridBottomPadding,
+        start = tvStartPadding,
+        top = gridTopPadding,
+        end = tvEndPadding,
+        bottom = BiliSizing.TvSafeAreaVerticalPadding + BiliSizing.VideoGridBottomPadding,
       ),
       verticalArrangement = Arrangement.spacedBy(BiliSizing.VideoGridSpacing),
     ) {
+      if (headerItemCount > 0) {
+        item(
+          key = "header",
+          contentType = "header",
+        ) {
+          currentHeaderContent.value?.invoke()
+        }
+      }
+
       items(
         count = rowCount,
         key = { row ->
           val firstIndex = row * columns
-          "row-$row-${keyFactory(firstIndex, videos[firstIndex])}"
+          "row-$row-${currentKeyFactory.value(firstIndex, videos[firstIndex])}"
         },
         contentType = { "video-row" },
       ) { row ->
+        if (revealedRows < TvGridRevealRows && row >= revealStartRow + revealedRows) {
+          Row(horizontalArrangement = Arrangement.spacedBy(BiliSizing.VideoGridSpacing)) {
+            repeat(columns) { SkeletonVideoCard(Modifier.weight(1f), fill = LocalHomeColors.current.placeholder, showText = false) }
+          }
+          return@items
+        }
+        // Per-row derived flags: a focus step recomposes only the rows whose flag flips, not every visible row.
+        val entryIndex by remember(row, columns, videos.size) {
+          derivedStateOf {
+            navigationEntryTargetIndex.coerceIn(0, (videos.size - 1).coerceAtLeast(0)).takeIf { it / columns == row } ?: -1
+          }
+        }
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .zIndex(
-              if (focusedIndex >= 0 && focusedIndex / columns == row) {
-                BiliFocus.FocusedZIndex
-              } else {
-                0f
-              },
-            ),
+            // Read in placement: moving focus to another row only re-places, it never recomposes rows.
+            .layout { measurable, constraints ->
+              val placeable = measurable.measure(constraints)
+              layout(placeable.width, placeable.height) {
+                val focusedRow = focusedIndex >= 0 && focusedIndex / columns == row
+                placeable.place(0, 0, zIndex = if (focusedRow) BiliFocus.FocusedZIndex else 0f)
+              }
+            }
+            // Own RenderNode per row: scrolling only moves the node instead of re-recording every card.
+            .graphicsLayer(),
           horizontalArrangement = Arrangement.spacedBy(BiliSizing.VideoGridSpacing),
         ) {
           repeat(columns) { column ->
@@ -351,45 +523,19 @@ internal fun TvVideoGrid(
               VideoCard(
                 video = video,
                 mode = cardMode,
-                interactionPaused = rowScrollActive,
                 modifier = Modifier
                   .weight(1f)
                   .then(
-                    if (index == navigationEntryTargetIndex.coerceIn(0, videos.lastIndex)) {
+                    if (index == entryIndex) {
                       Modifier.focusRequester(firstItemFocusRequester)
                     } else {
                       Modifier
                     },
                   )
                   .focusRequester(itemFocusRequesters[index])
-                  .onPreviewKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown) {
-                      return@onPreviewKeyEvent false
-                    }
-                    when (event.key) {
-                      Key.Back -> onBackKey?.invoke() ?: false
-                      Key.DirectionUp,
-                      Key.DirectionDown,
-                      Key.DirectionLeft,
-                      Key.DirectionRight -> moveFocus(index, event.key)
-                      else -> false
-                    }
-                },
-                onFocused = {
-                  focusedIndex = index
-                  commitFocusedItem(index)
-                  if (index.shouldLoadMore(
-                      totalItems = videos.size,
-                      threshold = performancePolicy.loadMoreFocusThreshold,
-                    )
-                  ) {
-                    onLoadMore()
-                  }
-                },
-                onClick = {
-                  commitFocusedItem(index)
-                  onVideoSelected(video)
-                },
+                  .onPreviewKeyEvent(remember(index) { { event -> latestCardKey.value(index, event) } }),
+                onFocused = remember(index) { { latestCardFocused.value(index) } },
+                onClick = remember(index) { { latestCardClick.value(index) } },
               )
             } else {
               Spacer(modifier = Modifier.weight(1f))
@@ -399,42 +545,51 @@ internal fun TvVideoGrid(
       }
     }
   }
+  }
 }
 
-private fun LazyListState.navigationEntryRow(topBleedPx: Int): Int? {
+private fun LazyListState.navigationEntryRow(
+  topBleedPx: Int,
+  headerItemCount: Int,
+): Int? {
   val layout = layoutInfo
   return resolveTvGridNavigationEntryRow(
     viewportStartOffset = layout.viewportStartOffset + topBleedPx,
     viewportEndOffset = layout.viewportEndOffset,
-    visibleRows = layout.visibleItemsInfo.map { item ->
-      TvGridVisibleRow(
-        index = item.index,
-        offset = item.offset,
-        size = item.size,
-      )
+    visibleRows = layout.visibleItemsInfo.mapNotNull { item ->
+      val row = item.index - headerItemCount
+      if (row < 0) {
+        null
+      } else {
+        TvGridVisibleRow(
+          index = row,
+          offset = item.offset,
+          size = item.size,
+        )
+      }
     },
   )
 }
 
 private suspend fun LazyListState.scrollRowIntoStablePosition(
-  row: Int,
-  totalRows: Int,
+  itemIndex: Int,
+  totalItems: Int,
   fallbackItemHeightPx: Int,
   scrollInsetPx: Int,
   focusedRowTopPaddingPx: Int,
   focusScale: Float,
   smoothScroll: Boolean,
 ) {
-  val safeRow = row.coerceIn(0, (totalRows - 1).coerceAtLeast(0))
+  val safeItemIndex = itemIndex.coerceIn(0, (totalItems - 1).coerceAtLeast(0))
   val layout = layoutInfo
   val viewportTop = layout.viewportStartOffset
   val viewportBottom = layout.viewportEndOffset
-  val itemHeightPx = layout.visibleItemsInfo.firstOrNull { item -> item.index == safeRow }?.size
+  val itemHeightPx = layout.visibleItemsInfo.firstOrNull { item -> item.index == safeItemIndex }?.size
     ?: layout.visibleItemsInfo.firstOrNull()?.size
     ?: fallbackItemHeightPx
   val focusOverflowPx = ((itemHeightPx * (focusScale - 1f)) / 2f).roundToInt()
   val edgeInsetPx = scrollInsetPx + focusOverflowPx
-  val focusedRow = layout.visibleItemsInfo.firstOrNull { item -> item.index == safeRow }
+  val focusedRow = layout.visibleItemsInfo.firstOrNull { item -> item.index == safeItemIndex }
 
   if (focusedRow != null) {
     val targetTop = (viewportTop + focusedRowTopPaddingPx.coerceAtLeast(edgeInsetPx))
@@ -461,12 +616,43 @@ private suspend fun LazyListState.scrollRowIntoStablePosition(
   }
 
   if (smoothScroll) {
-    animateScrollToItem(safeRow, scrollOffset = -focusedRowTopPaddingPx)
+    animateScrollToItem(safeItemIndex, scrollOffset = -focusedRowTopPaddingPx)
   } else {
-    scrollToItem(safeRow, scrollOffset = -focusedRowTopPaddingPx)
+    scrollToItem(safeItemIndex, scrollOffset = -focusedRowTopPaddingPx)
   }
 }
 
 private fun Int.shouldLoadMore(totalItems: Int, threshold: Int): Boolean {
   return this >= totalItems - threshold
+}
+
+private const val TvGridPrefetchRows = 3
+private const val TvGridRevealRows = 4
+
+/**
+ * A row of cards takes 10+ ms to compose on the target TV CPU, more than the idle time of one frame,
+ * so the default one-item scroll prefetch ends up composing during measure. Precompose three rows on
+ * each side after every layout instead, while the list is idle.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+private class TvGridPrefetchStrategy(private val rows: Int) : LazyListPrefetchStrategy {
+  private val handles = mutableMapOf<Int, LazyLayoutPrefetchState.PrefetchHandle>()
+
+  override fun LazyListPrefetchScope.onScroll(delta: Float, layoutInfo: LazyListLayoutInfo) = Unit
+
+  override fun LazyListPrefetchScope.onVisibleItemsUpdated(layoutInfo: LazyListLayoutInfo) {
+    val visible = layoutInfo.visibleItemsInfo
+    if (visible.isEmpty()) return
+    val first = visible.first().index
+    val last = visible.last().index
+    // Visible rows are owned by the layout now; their handles must not be cancelled.
+    handles.keys.filter { it in first..last }.forEach(handles::remove)
+    val targets = (((first - rows) until first) + ((last + 1)..(last + rows)))
+      .filter { it in 0 until layoutInfo.totalItemsCount }
+      .toSet()
+    handles.keys.filter { it !in targets }.forEach { handles.remove(it)?.cancel() }
+    targets.forEach { index -> if (index !in handles) handles[index] = schedulePrefetch(index) }
+  }
+
+  override fun NestedPrefetchScope.onNestedPrefetch(firstVisibleItemIndex: Int) = Unit
 }

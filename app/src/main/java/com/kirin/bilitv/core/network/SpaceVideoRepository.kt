@@ -23,6 +23,22 @@ internal class SpaceVideoRepository(
   private val wbiSigner: WbiSigner,
   private val sessionStore: SessionStore,
 ) {
+  suspend fun getProfile(mid: Long): com.kirin.bilitv.core.model.SearchUser {
+    require(mid > 0)
+    val session = sessionStore.session.first()
+    val keys = wbiKeyRepository.ensureKeys(session.sessData)
+    val params = mapOf("mid" to mid.toString())
+    val (buvid3, buvid4) = ensureSpaceBuvidCookies()
+    val root = apiClient.getJsonWithHeaders(
+      url = BiliApiEndpoints.SpaceInfo,
+      params = if (keys == null) params else wbiSigner.sign(params, keys.imgKey, keys.subKey),
+      headers = spaceHeaders(mid.toString(), session.sessData, session.biliJct, session.mid, buvid3, buvid4),
+    ).rootObject()
+    root.requireBiliCodeOk("space info")
+    val data = requireNotNull(root.obj("data"))
+    return com.kirin.bilitv.core.model.SearchUser(mid, data.string("name"), data.string("face"), data.string("sign"))
+  }
+
   suspend fun getSpaceVideos(
     mid: Long,
     page: Int = 1,

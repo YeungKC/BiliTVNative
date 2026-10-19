@@ -9,6 +9,30 @@ internal class UserFeedRepository(
   private val apiClient: BiliApiClient,
   private val sessionStore: SessionStore,
 ) {
+  suspend fun getFollowingUsers(page: Int): List<com.kirin.bilitv.core.model.SearchUser> {
+    val session = sessionStore.session.first()
+    check(session.isLoggedIn)
+    val root = apiClient.getJson(BiliApiEndpoints.FollowingUsers,
+      mapOf("vmid" to session.mid.toString(), "order_type" to "attention", "pn" to page.toString(), "ps" to "24"),
+      session.sessData).rootObject()
+    root.requireBiliCodeOk("following users")
+    return (root.obj("data")?.get("list") as? JsonArray).orEmpty().mapNotNull { item ->
+      val user = item.asObjectOrNull() ?: return@mapNotNull null
+      com.kirin.bilitv.core.model.SearchUser(user.long("mid"), user.string("uname"), user.string("face"), user.string("sign"))
+    }.filter { it.mid > 0 }
+  }
+
+  suspend fun getFollowedSeasons(type: Int, page: Int): List<VideoSummary> {
+    val session = sessionStore.session.first()
+    check(session.isLoggedIn)
+    val root = apiClient.getJson(BiliApiEndpoints.FollowedSeasons,
+      mapOf("vmid" to session.mid.toString(), "type" to type.toString(), "pn" to page.toString(), "ps" to "24"),
+      session.sessData).rootObject()
+    root.requireBiliCodeOk("followed seasons")
+    return (root.obj("data")?.get("list") as? JsonArray).orEmpty().mapNotNull { it.asObjectOrNull() }
+      .map(VideoSummaryMappers::fromSeason).filter { it.seasonId > 0 }
+  }
+
   suspend fun getDynamicFeed(offset: String = ""): DynamicFeedPage {
     val sessData = sessionStore.sessData.first()
     if (sessData.isNullOrBlank()) {

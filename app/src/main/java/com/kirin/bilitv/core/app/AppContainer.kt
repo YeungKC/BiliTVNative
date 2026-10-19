@@ -6,6 +6,7 @@ import com.kirin.bilitv.core.auth.TvLoginSigner
 import com.kirin.bilitv.core.auth.WbiKeyRepository
 import com.kirin.bilitv.core.auth.WbiSigner
 import com.kirin.bilitv.core.cache.AppCacheManager
+import com.kirin.bilitv.core.home.HomeChannels
 import com.kirin.bilitv.core.network.BiliApiClient
 import com.kirin.bilitv.core.network.BiliHttpClientFactory
 import com.kirin.bilitv.core.network.VideoRepository
@@ -51,6 +52,7 @@ class AppContainer(context: Context) {
     wbiSigner = wbiSigner,
     sessionStore = sessionStore,
   )
+  val homeChannels: HomeChannels = HomeChannels(appContext, videoRepository)
   val playbackRepository: PlaybackRepository = PlaybackRepository(
     apiClient = apiClient,
     wbiKeyRepository = wbiKeyRepository,
@@ -58,6 +60,7 @@ class AppContainer(context: Context) {
     sessionStore = sessionStore,
     codecCapabilityProbe = codecCapabilityProbe,
     progressStore = PlaybackProgressStore(appContext),
+    hostSpeedStore = com.kirin.bilitv.core.storage.PlaybackHostSpeedStore(appContext),
   )
   val danmakuSettingsStore: DanmakuSettingsStore = DanmakuSettingsStore(appContext)
   val tvLoginSigner: TvLoginSigner = TvLoginSigner()

@@ -1,10 +1,13 @@
 package com.kirin.bilitv.ui.login
 
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.onLast
+import com.kirin.bilitv.IsolatedPreferencesRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.kirin.bilitv.R
 import com.kirin.bilitv.core.auth.AuthRepository
@@ -21,16 +24,14 @@ import org.junit.Rule
 import org.junit.Test
 
 class AccountScreenTest {
+  @get:Rule val preferences = IsolatedPreferencesRule()
   @get:Rule
   val composeRule = createComposeRule()
 
   @Test
-  fun logoutClearsSession() {
-    val context = InstrumentationRegistry.getInstrumentation()
-      .context
-      .createDeviceProtectedStorageContext()
+  fun logoutRequiresConfirmationAndClearsSession() {
     val appContext = InstrumentationRegistry.getInstrumentation().targetContext
-    val sessionStore = SessionStore(context)
+    val sessionStore = SessionStore(preferences.dataStore)
     runBlocking {
       sessionStore.clearSession()
       sessionStore.saveSession(sessData = "test-sessdata", biliJct = "test-bili-jct")
@@ -62,6 +63,7 @@ class AccountScreenTest {
               uname = "Test user",
             ),
             authRepository = authRepository,
+            contentFocusRequester = FocusRequester(),
           )
         }
       }
@@ -76,6 +78,12 @@ class AccountScreenTest {
         useUnmergedTree = true,
       ).assertIsDisplayed()
       composeRule.onNode(hasClickAction(), useUnmergedTree = true).performClick()
+      org.junit.Assert.assertTrue(runBlocking { sessionStore.session.first().isLoggedIn })
+      composeRule.onNode(hasText(appContext.getString(R.string.action_cancel))).performClick()
+      org.junit.Assert.assertTrue(runBlocking { sessionStore.session.first().isLoggedIn })
+      composeRule.onNode(hasClickAction(), useUnmergedTree = true).performClick()
+      composeRule.onAllNodes(hasText(appContext.getString(R.string.account_logout)) and hasClickAction()).onLast().performClick()
+
       composeRule.waitUntil(5_000) {
         runCatching {
           !runBlocking { sessionStore.session.first().isLoggedIn }

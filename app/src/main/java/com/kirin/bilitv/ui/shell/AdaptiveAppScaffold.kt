@@ -4,7 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.focus.FocusRequester
 import com.kirin.bilitv.core.storage.UserSession
 
-internal const val AdaptiveAppScaffoldSideNavigationTestTag = "adaptive_app_scaffold_side_navigation"
+internal const val AdaptiveAppScaffoldTopNavigationTestTag = "adaptive_app_scaffold_top_navigation"
 
 @Composable
 internal fun AdaptiveAppScaffold(
@@ -14,11 +14,11 @@ internal fun AdaptiveAppScaffold(
   autoConfirmOnFocus: Boolean,
   accountFocusRequester: FocusRequester,
   navFocusRequesters: Map<AppDestination, FocusRequester>,
-  contentPaddingEnabled: Boolean,
+  contentFocusRequester: FocusRequester,
   onAccountSelected: () -> Unit,
   onDestinationSelected: (AppDestination) -> Unit,
   shouldAutoConfirmDestination: (AppDestination) -> Boolean,
-  onMoveRight: (AppDestination) -> Boolean,
+  onBackToRail: () -> Unit,
   content: @Composable () -> Unit,
 ) {
   TvAppScaffold(
@@ -28,11 +28,11 @@ internal fun AdaptiveAppScaffold(
     autoConfirmOnFocus = autoConfirmOnFocus,
     accountFocusRequester = accountFocusRequester,
     navFocusRequesters = navFocusRequesters,
-    contentPaddingEnabled = contentPaddingEnabled,
+    contentFocusRequester = contentFocusRequester,
     onAccountSelected = onAccountSelected,
     onDestinationSelected = onDestinationSelected,
     shouldAutoConfirmDestination = shouldAutoConfirmDestination,
-    onMoveRight = onMoveRight,
+    onBackToRail = onBackToRail,
     content = content,
   )
 }

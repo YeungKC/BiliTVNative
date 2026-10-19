@@ -2,7 +2,6 @@ package com.kirin.bilitv.core.settings
 
 import android.app.ActivityManager
 import android.content.Context
-import android.os.Build
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -28,8 +27,7 @@ class AppSettingsStore(private val context: Context) {
       ?: HomeSection.DefaultOrder.toSet()
 
     val autoConfirmOnFocus = preferences[Keys.AutoConfirmOnFocus] ?: false
-    val autoRefreshOnSwitch = autoConfirmOnFocus && (preferences[Keys.AutoRefreshOnSwitch] ?: false)
-    val liquidGlassCardsEnabled = supportsLiquidGlassCards() && (preferences[Keys.LiquidGlassCardsEnabled] ?: false)
+    val autoRefreshOnSwitch = preferences[Keys.AutoRefreshOnSwitch] ?: false
 
     val visualPerformanceMode = preferences[Keys.VisualPerformanceMode]
       ?.let(AppVisualPerformanceMode::fromKey)
@@ -41,7 +39,6 @@ class AppSettingsStore(private val context: Context) {
 
     AppSettings(
       visualPerformanceMode = visualPerformanceMode,
-      homeThemeVariant = HomeThemeVariant.fromKey(preferences[Keys.HomeThemeVariant]),
       chineseTextVariant = ChineseTextVariant.fromKey(preferences[Keys.ChineseTextVariant]),
       playbackQualityPreference = PlaybackQualityPreference.fromKey(preferences[Keys.PlaybackQualityPreference]),
       playbackCodecPreference = PlaybackCodecPreference.fromKey(preferences[Keys.PlaybackCodecPreference]),
@@ -52,10 +49,10 @@ class AppSettingsStore(private val context: Context) {
       autoPlayRelatedVideo = preferences[Keys.AutoPlayRelatedVideo] ?: false,
       autoReturnHomeOnCompletion = preferences[Keys.AutoReturnHomeOnCompletion] ?: false,
       showClock = preferences[Keys.ShowClock] ?: true,
-      showMiniProgressBar = preferences[Keys.ShowMiniProgressBar] ?: true,
+      navigationTabs = preferences[Keys.NavigationTabs]?.split(",").orEmpty(),
+      personalPageOrder = preferences[Keys.PersonalPageOrder]?.split(",").orEmpty(),
       autoConfirmOnFocus = autoConfirmOnFocus,
       autoRefreshOnSwitch = autoRefreshOnSwitch,
-      liquidGlassCardsEnabled = liquidGlassCardsEnabled,
       enabledHomeSections = enabledSections,
     )
   }
@@ -68,12 +65,6 @@ class AppSettingsStore(private val context: Context) {
     context.biliDataStore.edit { preferences ->
       preferences[Keys.VisualPerformanceMode] = mode.key
       preferences[Keys.LowSpecMode] = mode == AppVisualPerformanceMode.Smooth
-    }
-  }
-
-  suspend fun setHomeThemeVariant(variant: HomeThemeVariant) {
-    context.biliDataStore.edit { preferences ->
-      preferences[Keys.HomeThemeVariant] = variant.key
     }
   }
 
@@ -137,9 +128,13 @@ class AppSettingsStore(private val context: Context) {
     }
   }
 
-  suspend fun setShowMiniProgressBar(enabled: Boolean) {
+
+
+
+  suspend fun setNavigationLayout(tabs: List<String>, personalPages: List<String>) {
     context.biliDataStore.edit { preferences ->
-      preferences[Keys.ShowMiniProgressBar] = enabled
+      preferences[Keys.NavigationTabs] = tabs.joinToString(",")
+      preferences[Keys.PersonalPageOrder] = personalPages.joinToString(",")
     }
   }
 
@@ -154,13 +149,7 @@ class AppSettingsStore(private val context: Context) {
 
   suspend fun setAutoRefreshOnSwitch(enabled: Boolean) {
     context.biliDataStore.edit { preferences ->
-      preferences[Keys.AutoRefreshOnSwitch] = enabled && (preferences[Keys.AutoConfirmOnFocus] ?: false)
-    }
-  }
-
-  suspend fun setLiquidGlassCardsEnabled(enabled: Boolean) {
-    context.biliDataStore.edit { preferences ->
-      preferences[Keys.LiquidGlassCardsEnabled] = enabled && supportsLiquidGlassCards()
+      preferences[Keys.AutoRefreshOnSwitch] = enabled
     }
   }
 
@@ -184,7 +173,6 @@ class AppSettingsStore(private val context: Context) {
   private object Keys {
     val LowSpecMode = booleanPreferencesKey("low_spec_mode")
     val VisualPerformanceMode = stringPreferencesKey("visual_performance_mode")
-    val HomeThemeVariant = stringPreferencesKey("home_theme_variant")
     val ChineseTextVariant = stringPreferencesKey("chinese_text_variant")
     val PlaybackQualityPreference = stringPreferencesKey("playback_quality_preference")
     val PlaybackCodecPreference = stringPreferencesKey("playback_codec_preference")
@@ -195,16 +183,12 @@ class AppSettingsStore(private val context: Context) {
     val AutoPlayRelatedVideo = booleanPreferencesKey("auto_play_related_video")
     val AutoReturnHomeOnCompletion = booleanPreferencesKey("auto_return_home_on_completion")
     val ShowClock = booleanPreferencesKey("show_clock")
-    val ShowMiniProgressBar = booleanPreferencesKey("show_mini_progress_bar")
+    val NavigationTabs = stringPreferencesKey("navigation_tabs")
+    val PersonalPageOrder = stringPreferencesKey("personal_page_order")
     val AutoConfirmOnFocus = booleanPreferencesKey("auto_confirm_on_focus")
     val AutoRefreshOnSwitch = booleanPreferencesKey("auto_refresh_on_switch")
-    val LiquidGlassCardsEnabled = booleanPreferencesKey("liquid_glass_cards_enabled")
     val EnabledHomeSections = stringSetPreferencesKey("enabled_home_sections")
   }
-}
-
-fun supportsLiquidGlassCards(): Boolean {
-  return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 }
 
 private fun Context.defaultVisualPerformanceMode(): AppVisualPerformanceMode {

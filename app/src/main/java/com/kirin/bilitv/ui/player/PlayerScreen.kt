@@ -1,5 +1,12 @@
 package com.kirin.bilitv.ui.player
 
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.derivedStateOf
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -18,6 +25,10 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,9 +44,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
+import com.kirin.bilitv.ui.common.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -55,11 +65,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -77,6 +93,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -84,6 +101,9 @@ import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.kirin.bilitv.R
@@ -93,6 +113,7 @@ import com.kirin.bilitv.core.model.shouldAdvanceToNextHistoryEpisode
 import com.kirin.bilitv.core.network.VideoRepository
 import com.kirin.bilitv.core.player.AirJumpSegment
 import com.kirin.bilitv.core.player.BiliMediaDataSourceFactory
+import com.kirin.bilitv.core.player.BiliPlaybackLoadErrorHandlingPolicy
 import com.kirin.bilitv.core.player.DanmakuEntry
 import com.kirin.bilitv.core.player.DanmakuSettings
 import com.kirin.bilitv.core.player.DanmakuSettingsStore
@@ -102,15 +123,15 @@ import com.kirin.bilitv.core.player.PlaybackCodecPreference
 import com.kirin.bilitv.core.player.PlaybackQualityPreference
 import com.kirin.bilitv.core.player.PlaybackRepository
 import com.kirin.bilitv.core.player.PlaybackRequest
+import com.kirin.bilitv.core.player.withEpisode
+import com.kirin.bilitv.core.player.PlaybackVideoMetadata
 import com.kirin.bilitv.core.player.PlaybackTrack
-import com.kirin.bilitv.core.player.PlayerComment
 import com.kirin.bilitv.core.player.VideoshotData
 import com.kirin.bilitv.core.player.createTvPlaybackLoadControl
 import com.kirin.bilitv.ui.common.ClockOverlay
 import com.kirin.bilitv.ui.common.FeedStatusScreen
 import com.kirin.bilitv.ui.common.currentClockMinuteKey
 import com.kirin.bilitv.ui.common.currentClockText
-import com.kirin.bilitv.ui.glass.biliLiquidGlassSurface
 import com.kirin.bilitv.ui.i18n.LocalChineseTextConverter
 import com.kirin.bilitv.ui.input.InteractionMode
 import com.kirin.bilitv.ui.input.LocalInteractionMode
@@ -134,6 +155,10 @@ import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.coroutines.resume
 
+private fun PlaybackException.toPlayerErrorMessage(context: Context): String {
+  return context.getString(playerPlaybackErrorMessageResId(errorCode))
+}
+
 @Composable
 fun PlayerScreen(
   request: PlaybackRequest,
@@ -150,11 +175,14 @@ fun PlayerScreen(
   autoPlayRelatedVideo: Boolean,
   autoReturnHomeOnCompletion: Boolean,
   showClock: Boolean,
-  showMiniProgressBar: Boolean,
+  isLoggedIn: Boolean,
   captureExitFrame: Boolean = false,
   onExitFrameReady: (ImageBitmap?) -> Unit = {},
   onPlaybackRequestChanged: (PlaybackRequest) -> Unit = {},
   onBack: () -> Unit,
+  initialMetadata: PlaybackVideoMetadata? = null,
+  initialComments: List<com.kirin.bilitv.core.player.PlayerComment>? = null,
+  initialRelated: List<VideoSummary>? = null,
 ) {
   val context = LocalContext.current
   val activity = remember(context) { context.findActivity() }
@@ -168,33 +196,27 @@ fun PlayerScreen(
   val textConverter = LocalChineseTextConverter.current
   val showClockState = rememberUpdatedState(showClock)
   val latestOnPlaybackRequestChanged = rememberUpdatedState(onPlaybackRequestChanged)
-  val playerLoadStateHolder = remember(request, playbackRepository) {
+  // Session checkpoints update request for recreation; live commands already update this holder.
+  val playerLoadStateHolder = remember(playbackRepository) {
     PlayerLoadStateHolder(
       initialRequest = request,
       playbackRepository = playbackRepository,
+      initialMetadata = initialMetadata,
     )
   }
   val loadViewState = playerLoadStateHolder.viewState
   val activeRequest = loadViewState.activeRequest
   val displayRequest = loadViewState.displayRequest
+  val playerComments = remember(displayRequest.bvid) { mutableStateOf(initialComments.takeIf { request.bvid == displayRequest.bvid }) }
+  val upSpacePageState = remember(displayRequest.ownerMid) { com.kirin.bilitv.ui.space.UpSpacePageState(displayRequest.ownerMid) }
   val playerState = loadViewState.screenState
   val metadata = loadViewState.metadata
   val selectedQuality = loadViewState.selectedQuality
   val loadRetryToken = loadViewState.retryToken
-  val playerSidePanelStateHolder = remember { PlayerSidePanelStateHolder() }
+  val playerSidePanelStateHolder = remember { PlayerSidePanelStateHolder(initialRelated?.take(6)) }
   val sidePanelState = playerSidePanelStateHolder.viewState
   val sidePanelVideos = sidePanelState.videos
   val sidePanelLoading = sidePanelState.loading
-  val upVideoOrder = sidePanelState.upVideoOrder
-  val upFollowed = sidePanelState.upFollowed
-  val upFollowLoading = sidePanelState.upFollowLoading
-  var comments by remember { mutableStateOf<List<PlayerComment>>(emptyList()) }
-  var commentsLoading by remember { mutableStateOf(false) }
-  var commentsLoadJob by remember { mutableStateOf<Job?>(null) }
-  var commentsLoadToken by remember { mutableLongStateOf(0L) }
-  var commentsAid by remember { mutableLongStateOf(0L) }
-  var showUnfollowConfirm by remember { mutableStateOf(false) }
-  var unfollowConfirmFocusedConfirm by remember { mutableStateOf(false) }
   var onlineCountText by remember { mutableStateOf("") }
   var onlineCountRequestJob by remember { mutableStateOf<Job?>(null) }
   var onlineCountRequestToken by remember { mutableLongStateOf(0L) }
@@ -205,11 +227,14 @@ fun PlayerScreen(
   var danmakuEntries by remember { mutableStateOf<List<DanmakuEntry>>(emptyList()) }
   var videoshotData by remember { mutableStateOf<VideoshotData?>(null) }
   var videoshotSprites by remember { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
+  var resumeAfterUpSpace by remember { mutableStateOf(false) }
   var airJumpSegments by remember { mutableStateOf<List<AirJumpSegment>>(emptyList()) }
   var warnedAirJumpIds by remember { mutableStateOf(emptySet<String>()) }
   var skippedAirJumpIds by remember { mutableStateOf(emptySet<String>()) }
   var lastAirJumpPositionMs by remember { mutableLongStateOf(0L) }
   var controlsVisible by remember { mutableStateOf(false) }
+  // Key presses only restart the auto-hide timer; emitting here instead of bumping state avoids recomposing the player.
+  val controlsInteractions = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
   val overlayFocusStateHolder = remember { PlayerOverlayFocusStateHolder() }
   var progressFocused by overlayFocusStateHolder.progressFocusedState
   var focusedControl by overlayFocusStateHolder.focusedControlState
@@ -218,7 +243,10 @@ fun PlayerScreen(
   val storedDanmakuSettings by danmakuSettingsStore.settings.collectAsState(initial = DanmakuSettings())
   var danmakuSettings by remember { mutableStateOf(DanmakuSettings()) }
   var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
-  var previewPositionMs by remember { mutableStateOf<Long?>(null) }
+  val previewPositionState = remember { mutableStateOf<Long?>(null) }
+  var previewPositionMs by previewPositionState
+  // Composition reads use this flag, so each seek step only recomposes the seek preview, not the whole player.
+  val previewing by remember { derivedStateOf { previewPositionState.value != null } }
   val touchGestureStateHolder = remember { PlayerTouchGestureStateHolder() }
   var touchSeekActive by touchGestureStateHolder.seekActiveState
   var touchGestureSeekActive by touchGestureStateHolder.gestureSeekActiveState
@@ -237,6 +265,7 @@ fun PlayerScreen(
   val playerCompletionCoordinator = remember { PlayerCompletionCoordinator() }
   val completionReported = playerCompletionCoordinator.reported
   val controlsFocusRequester = remember { FocusRequester() }
+  val playerErrorFocusRequester = remember { FocusRequester() }
   val player = remember {
     ExoPlayer.Builder(context)
       .setLoadControl(createTvPlaybackLoadControl())
@@ -270,8 +299,6 @@ fun PlayerScreen(
       playerCompletionCoordinator.dispose()
       onlineCountRequestJob?.cancel()
       onlineCountRequestJob = null
-      commentsLoadJob?.cancel()
-      commentsLoadJob = null
       playerExitJob?.cancel()
       playbackExitConfirmToast?.cancel()
       playbackCompletionToast?.cancel()
@@ -334,13 +361,16 @@ fun PlayerScreen(
     }
   }
 
-	  fun showControls() {
-	    if (!controlsVisible && activePanel == PlayerPanel.None) {
-	      overlayFocusStateHolder.resetPrimaryControlFocus()
-	    }
-	    controlsVisible = true
-	    runCatching { controlsFocusRequester.requestFocus() }
-	  }
+  fun showControls() {
+    controlsInteractions.tryEmit(Unit)
+    if (!controlsVisible && activePanel == PlayerPanel.None) {
+      overlayFocusStateHolder.resetPrimaryControlFocus()
+    }
+    controlsVisible = true
+    if (activePanel != PlayerPanel.Interaction && activePanel != PlayerPanel.Comments && activePanel != PlayerPanel.UpSpace) {
+      runCatching { controlsFocusRequester.requestFocus() }
+    }
+  }
 
   fun persistDanmakuSettings(next: DanmakuSettings) {
     danmakuSettings = next
@@ -350,7 +380,6 @@ fun PlayerScreen(
   }
 
   fun hideControlsForPlayback() {
-	    if (showUnfollowConfirm) return
 	    activePanel = PlayerPanel.None
 	    previewPositionMs = null
 	    overlayFocusStateHolder.clearProgressFocus()
@@ -565,8 +594,6 @@ fun PlayerScreen(
       cancelPlaybackExitConfirmToast()
       cancelPendingCompletionAction()
 	      activePanel = PlayerPanel.None
-	      showUnfollowConfirm = false
-	      unfollowConfirmFocusedConfirm = false
 	      controlsVisible = false
 	      previewPositionMs = null
 	      overlayFocusStateHolder.clearProgressFocus()
@@ -593,12 +620,25 @@ fun PlayerScreen(
   }
 
   fun openPanel(panel: PlayerPanel) {
-    if (panel != PlayerPanel.UpVideos) {
-      showUnfollowConfirm = false
-      unfollowConfirmFocusedConfirm = false
+    previewPositionMs = null
+
+    val previousPanel = activePanel
+    if (panel == PlayerPanel.UpSpace && previousPanel != panel) {
+      resumeAfterUpSpace = player.playWhenReady
+      player.pause()
+      playbackPaused = true
+      saveAndReportProgress()
+    } else if (previousPanel == PlayerPanel.UpSpace && panel == PlayerPanel.None) {
+      playbackPaused = !resumeAfterUpSpace
+      if (resumeAfterUpSpace) player.play()
     }
     activePanel = panel
     focusedPanelIndex = when (panel) {
+      PlayerPanel.Main -> when (previousPanel) {
+        PlayerPanel.Danmaku -> 1
+        PlayerPanel.Speed -> 2
+        else -> 0
+      }
       PlayerPanel.Quality -> selectedQuality?.let { quality ->
         (playerState as? PlayerScreenState.Ready)?.info?.qualities?.indexOfFirst { it.id == quality.id }
       }?.takeIf { it >= 0 } ?: 0
@@ -631,75 +671,17 @@ fun PlayerScreen(
     )
   }
 
-  fun openUpVideos(order: String = UpVideoOrderLatest) {
-    openPanel(PlayerPanel.UpVideos)
-    playerSidePanelStateHolder.openUpVideos(
-      coroutineScope = coroutineScope,
-      order = order,
-      displayRequest = displayRequest,
-      metadata = metadata,
-      videoRepository = videoRepository,
-      resolveDisplayMetadata = ::resolveDisplayMetadata,
-      currentRequest = { displayRequest },
-      isActiveUpVideosPanel = { activePanel == PlayerPanel.UpVideos },
-      currentPanelDescription = { "activePanel=$activePanel" },
-      currentFocusedPanelIndex = { focusedPanelIndex },
-      updateFocusedPanelIndex = { focusedIndex -> focusedPanelIndex = focusedIndex },
-      showControls = ::showControls,
-    )
+  fun openUpSpace() {
+    openPanel(PlayerPanel.UpSpace)
+    coroutineScope.launch { resolveDisplayMetadata() }
   }
 
-  fun toggleUpOrder() {
-    openUpVideos(playerSidePanelStateHolder.nextUpVideoOrder())
+  fun openInteraction() {
+    openPanel(PlayerPanel.Interaction)
+    coroutineScope.launch { resolveDisplayMetadata() }
   }
 
-  fun openComments() {
-    openPanel(PlayerPanel.Comments)
-    val knownAid = displayRequest.aid.takeIf { it > 0L } ?: metadata?.aid ?: 0L
-    if (knownAid > 0L && commentsAid == knownAid && (comments.isNotEmpty() || commentsLoading)) {
-      return
-    }
-    val loadToken = ++commentsLoadToken
-    commentsLoadJob?.cancel()
-    commentsLoadJob = coroutineScope.launch {
-      comments = emptyList()
-      commentsLoading = true
-      val aid = knownAid.takeIf { it > 0L } ?: resolveDisplayMetadata()?.aid ?: 0L
-      if (aid <= 0L) {
-        if (commentsLoadToken == loadToken) {
-          commentsAid = 0L
-          commentsLoading = false
-        }
-        return@launch
-      }
-      val loadedComments = runCatching {
-        playbackRepository.getComments(aid)
-      }.getOrDefault(emptyList())
-      if (commentsLoadToken == loadToken) {
-        commentsAid = aid
-        comments = loadedComments
-        commentsLoading = false
-        focusedPanelIndex = 0
-        if (activePanel == PlayerPanel.Comments) {
-          showControls()
-        }
-      }
-    }
-  }
 
-  fun setUpFollowStatus(follow: Boolean) {
-    val ownerMid = displayRequest.ownerMid.takeIf { it > 0L } ?: metadata?.ownerMid ?: 0L
-    playerSidePanelStateHolder.setUpFollowStatus(
-      coroutineScope = coroutineScope,
-      ownerMid = ownerMid,
-      follow = follow,
-      videoRepository = videoRepository,
-    ) {
-      showUnfollowConfirm = false
-      unfollowConfirmFocusedConfirm = false
-      showControls()
-    }
-  }
 
   fun closePanelOrControls() {
     if (playerExitJob?.isActive == true) {
@@ -710,14 +692,12 @@ fun PlayerScreen(
     }
     when {
       playerState is PlayerScreenState.Failed -> exitPlayer()
-      showUnfollowConfirm -> {
-        showUnfollowConfirm = false
-        unfollowConfirmFocusedConfirm = false
-      }
+
 	      previewPositionMs != null -> {
-	        previewPositionMs = null
-	        overlayFocusStateHolder.clearProgressFocus()
-	      }
+        previewPositionMs = null
+        overlayFocusStateHolder.focusProgress()
+      }
+      activePanel == PlayerPanel.Quality || activePanel == PlayerPanel.Danmaku || activePanel == PlayerPanel.Speed -> openPanel(PlayerPanel.Main)
       activePanel != PlayerPanel.None -> openPanel(PlayerPanel.None)
       controlsVisible -> controlsVisible = false
       touchMode -> exitPlayer()
@@ -742,15 +722,10 @@ fun PlayerScreen(
   }
 
 	  fun startPlaybackRequest(nextRequest: PlaybackRequest, clearMetadata: Boolean) {
+      resumeAfterUpSpace = false
 	    cancelPendingCompletionAction()
 	    resetOnlineCountPolling()
-	    playerSidePanelStateHolder.clearVideos()
-	    commentsLoadJob?.cancel()
-	    commentsLoadJob = null
-	    commentsLoadToken += 1L
-	    comments = emptyList()
-	    commentsLoading = false
-	    commentsAid = 0L
+	    if (nextRequest.bvid != displayRequest.bvid) playerSidePanelStateHolder.clearVideos()
 	    activePanel = PlayerPanel.None
 	    overlayFocusStateHolder.clearProgressFocus()
 	    previewPositionMs = null
@@ -785,7 +760,7 @@ fun PlayerScreen(
 
       if (autoPlayRelatedVideo) {
         val relatedVideo = runCatching {
-          videoRepository.getRelatedVideos(displayRequest.bvid)
+          (if (sidePanelState.loaded) sidePanelVideos else videoRepository.getRelatedVideos(displayRequest.bvid).take(6))
             .firstCompletionRelatedVideo(displayRequest.bvid)
         }.getOrNull()
         if (!isActive()) return@launchAction
@@ -812,6 +787,7 @@ fun PlayerScreen(
 
   fun reportPlaybackCompleted() {
     if (!playerCompletionCoordinator.markReported()) return
+
     val completedDurationMs = maxDurationMs()
     if (completedDurationMs > 0L) {
       playbackPositionState.longValue = completedDurationMs
@@ -834,9 +810,8 @@ fun PlayerScreen(
       PlayerPanel.Danmaku -> 7
       PlayerPanel.Speed -> PlayerSpeedOptions.size
       PlayerPanel.Episodes -> metadata?.pages?.size ?: 0
-      PlayerPanel.UpVideos -> UpPanelHeaderItemCount + sidePanelVideos.size
       PlayerPanel.RelatedVideos -> if (sidePanelLoading) 0 else sidePanelVideos.size
-      PlayerPanel.Comments -> if (commentsLoading) 0 else comments.size
+      PlayerPanel.Interaction, PlayerPanel.Comments, PlayerPanel.UpSpace -> 0
       PlayerPanel.None -> 0
     }
   }
@@ -844,17 +819,7 @@ fun PlayerScreen(
   fun changePanelFocus(delta: Int) {
     val count = panelItemCount()
     if (count <= 0) return
-    focusedPanelIndex = if (activePanel == PlayerPanel.UpVideos) {
-      when {
-        delta > 0 && focusedPanelIndex < UpPanelHeaderItemCount -> {
-          if (sidePanelVideos.isNotEmpty()) UpPanelHeaderItemCount else focusedPanelIndex
-        }
-        delta < 0 && focusedPanelIndex == UpPanelHeaderItemCount -> UpFocusSort
-        else -> (focusedPanelIndex + delta).coerceIn(0, count - 1)
-      }
-    } else {
-      (focusedPanelIndex + delta).coerceIn(0, count - 1)
-    }
+    focusedPanelIndex = (focusedPanelIndex + delta).coerceIn(0, count - 1)
     showControls()
   }
 
@@ -890,36 +855,10 @@ fun PlayerScreen(
         val episode = metadata?.pages?.getOrNull(focusedPanelIndex) ?: return
         coroutineScope.launch {
           saveAndReportProgressNow()
-          val nextRequest = displayRequest.copy(
-            cid = episode.cid,
-            startPositionMs = 0L,
-            preferredQualityId = selectedQuality?.id,
-            forceStartPosition = true,
-          )
+          val nextRequest = displayRequest.withEpisode(episode).copy(preferredQualityId = selectedQuality?.id)
           startPlaybackRequest(nextRequest, clearMetadata = false)
         }
         return
-      }
-      PlayerPanel.UpVideos -> {
-        when (focusedPanelIndex) {
-          UpFocusSort -> toggleUpOrder()
-          UpFocusFollow -> {
-            if (upFollowed) {
-              showUnfollowConfirm = true
-              unfollowConfirmFocusedConfirm = false
-            } else {
-              setUpFollowStatus(true)
-            }
-          }
-          else -> {
-            val video = sidePanelVideos.getOrNull(focusedPanelIndex - UpPanelHeaderItemCount) ?: return
-            coroutineScope.launch {
-              saveAndReportProgressNow()
-              startPlaybackRequest(video.toPlaybackRequest(), clearMetadata = true)
-            }
-            return
-          }
-        }
       }
       PlayerPanel.RelatedVideos -> {
         val video = sidePanelVideos.getOrNull(focusedPanelIndex) ?: return
@@ -929,7 +868,7 @@ fun PlayerScreen(
         }
         return
       }
-      PlayerPanel.Comments -> Unit
+      PlayerPanel.Interaction, PlayerPanel.Comments, PlayerPanel.UpSpace -> Unit
       PlayerPanel.None -> Unit
     }
     showControls()
@@ -970,39 +909,16 @@ fun PlayerScreen(
   }
 
   fun activateTouchVideo(index: Int) {
-    focusedPanelIndex = if (activePanel == PlayerPanel.UpVideos) {
-      index + UpPanelHeaderItemCount
-    } else {
-      index
-    }
-    activateFocusedPanelItem()
-  }
-
-  fun activateTouchUpSort() {
-    focusedPanelIndex = UpFocusSort
-    activateFocusedPanelItem()
-  }
-
-  fun activateTouchUpFollow() {
-    focusedPanelIndex = UpFocusFollow
+    focusedPanelIndex = index
     activateFocusedPanelItem()
   }
 
   fun dismissTouchPanel() {
-    if (showUnfollowConfirm) {
-      showUnfollowConfirm = false
-      unfollowConfirmFocusedConfirm = false
-      showControls()
-      return
-    }
+
     hideControlsForPlayback()
   }
 
-  fun cancelTouchUnfollow() {
-    showUnfollowConfirm = false
-    unfollowConfirmFocusedConfirm = false
-    showControls()
-  }
+
 
 	  fun moveFocusedControl(delta: Int) {
 	    overlayFocusStateHolder.moveFocusedControl(delta)
@@ -1011,17 +927,20 @@ fun PlayerScreen(
 
   fun activateFocusedControl() {
     when (focusedControl) {
+      PlayerControl.PlayPause -> togglePlayback()
       PlayerControl.Settings -> openPanel(PlayerPanel.Main)
       PlayerControl.Episodes -> openPanel(PlayerPanel.Episodes)
-      PlayerControl.Up -> openUpVideos(UpVideoOrderLatest)
+      PlayerControl.Up -> openUpSpace()
       PlayerControl.Related -> {
         openVideoListPanel(
           panel = PlayerPanel.RelatedVideos,
           defaultFocusedIndex = 0,
         ) {
-          videoRepository.getRelatedVideos(displayRequest.bvid)
+          videoRepository.getRelatedVideos(displayRequest.bvid).take(6)
         }
       }
+      PlayerControl.Interaction -> openInteraction()
+      PlayerControl.Comments -> openPanel(PlayerPanel.Comments)
     }
   }
 
@@ -1035,16 +954,17 @@ fun PlayerScreen(
       PlayerPanel.Main,
       PlayerPanel.Danmaku,
       PlayerPanel.Episodes -> openPanel(panel)
-      PlayerPanel.UpVideos -> openUpVideos(UpVideoOrderLatest)
+      PlayerPanel.UpSpace -> openUpSpace()
       PlayerPanel.RelatedVideos -> {
         openVideoListPanel(
           panel = PlayerPanel.RelatedVideos,
           defaultFocusedIndex = 0,
         ) {
-          videoRepository.getRelatedVideos(displayRequest.bvid)
+          videoRepository.getRelatedVideos(displayRequest.bvid).take(6)
         }
       }
-      PlayerPanel.Comments -> openComments()
+      PlayerPanel.Interaction -> openInteraction()
+      PlayerPanel.Comments -> openPanel(PlayerPanel.Comments)
       PlayerPanel.Quality,
       PlayerPanel.Speed,
       PlayerPanel.None -> Unit
@@ -1055,8 +975,9 @@ fun PlayerScreen(
     when {
       previewPositionMs != null -> commitPreviewSeek()
       activePanel != PlayerPanel.None -> activateFocusedPanelItem()
-      playbackPaused && !completionReported -> togglePlayback()
+      progressFocused -> togglePlayback()
       controlsVisible -> activateFocusedControl()
+      playbackPaused && !completionReported -> togglePlayback()
       else -> showControls()
     }
   }
@@ -1077,9 +998,37 @@ fun PlayerScreen(
   }
 
   DisposableEffect(player) {
+    // Segment speeds rank the mirrors for the next playurl load (see PlaybackHostRanking).
+    val hostRanking = playbackRepository.hostRanking
+    val rankingListener = object : AnalyticsListener {
+      override fun onLoadCompleted(eventTime: AnalyticsListener.EventTime, loadEventInfo: LoadEventInfo, mediaLoadData: MediaLoadData) {
+        if (mediaLoadData.dataType != C.DATA_TYPE_MEDIA) return
+        hostRanking.recordLoad(loadEventInfo.uri.host, loadEventInfo.bytesLoaded, loadEventInfo.loadDurationMs)
+      }
+
+      override fun onLoadError(
+        eventTime: AnalyticsListener.EventTime,
+        loadEventInfo: LoadEventInfo,
+        mediaLoadData: MediaLoadData,
+        error: java.io.IOException,
+        wasCanceled: Boolean,
+      ) {
+        if (!wasCanceled) hostRanking.recordError(loadEventInfo.uri.host)
+      }
+    }
+    player.addAnalyticsListener(rankingListener)
+    onDispose { player.removeAnalyticsListener(rankingListener) }
+  }
+
+  DisposableEffect(player) {
     val listener = object : Player.Listener {
       override fun onPlayerError(error: PlaybackException) {
-        playerLoadStateHolder.fail(error.message.orEmpty())
+        val positionMs = player.currentPosition.takeIf { it >= 0L } ?: playbackPositionState.longValue
+        playerLoadStateHolder.failPlayback(
+          message = error.toPlayerErrorMessage(context),
+          positionMs = positionMs,
+          error = error,
+        )
       }
 
       override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -1088,6 +1037,10 @@ fun PlayerScreen(
         playbackPaused = pausedByUser
         when {
           pausedByUser -> showControls()
+          isPlaying && resumeAfterUpSpace -> {
+            resumeAfterUpSpace = false
+            showControls()
+          }
           isPlaying -> hideControlsForPlayback()
         }
       }
@@ -1119,7 +1072,7 @@ fun PlayerScreen(
         }
         Lifecycle.Event.ON_RESUME -> {
           acquirePlaybackWakeLock()
-          if (playerState is PlayerScreenState.Ready) {
+          if (playerState is PlayerScreenState.Ready && activePanel != PlayerPanel.UpSpace) {
             player.play()
           }
         }
@@ -1141,17 +1094,6 @@ fun PlayerScreen(
     playbackBufferedPercentageState.longValue = 0L
     playbackPaused = false
     currentCodecText = ""
-    danmakuEntries = emptyList()
-    commentsLoadJob?.cancel()
-    commentsLoadJob = null
-    commentsLoadToken += 1L
-    comments = emptyList()
-    commentsLoading = false
-    commentsAid = 0L
-    airJumpSegments = emptyList()
-    warnedAirJumpIds = emptySet()
-    skippedAirJumpIds = emptySet()
-    lastAirJumpPositionMs = 0L
     playerActuallyPlaying = false
     player.clearMediaItems()
     playerCompletionCoordinator.clearReported()
@@ -1160,6 +1102,7 @@ fun PlayerScreen(
       qualityPreference = playbackQualityPreference,
       missingCidMessage = context.getString(R.string.player_error_missing_cid),
       emptyTracksMessage = context.getString(R.string.player_error_empty_tracks),
+      describeError = context::playbackLoadErrorMessage,
     ) ?: return@LaunchedEffect
     checkpointPlaybackSession(readyState.startPositionMs)
     try {
@@ -1173,7 +1116,8 @@ fun PlayerScreen(
             headers = info.headers,
           ).create(),
         ),
-      ).createMediaSource(buildDashMediaItem(info))
+      ).setLoadErrorHandlingPolicy(BiliPlaybackLoadErrorHandlingPolicy())
+        .createMediaSource(buildDashMediaItem(info))
       player.setMediaSource(mediaSource)
       player.prepare()
       player.setPlaybackSpeed(playbackSpeed)
@@ -1186,14 +1130,25 @@ fun PlayerScreen(
       playbackPaused = false
     } catch (error: CancellationException) {
       throw error
-    } catch (error: Exception) {
-      playerLoadStateHolder.fail(error.message.orEmpty())
+    } catch (error: PlaybackException) {
+      val positionMs = player.currentPosition.takeIf { it >= 0L } ?: playbackPositionState.longValue
+      playerLoadStateHolder.failPlayback(
+        message = error.toPlayerErrorMessage(context),
+        positionMs = positionMs,
+        error = error,
+      )
+    } catch (_: Exception) {
+      val positionMs = player.currentPosition.takeIf { it >= 0L } ?: playbackPositionState.longValue
+      playerLoadStateHolder.failPlayback(
+        message = context.getString(R.string.player_error_unknown),
+        positionMs = positionMs,
+      )
     }
   }
 
   val shouldPollOnlineCount = playerState is PlayerScreenState.Ready &&
     playerActuallyPlaying &&
-    previewPositionMs == null &&
+    !previewing &&
     !completionReported
   val shouldPollOnlineCountState = rememberUpdatedState(shouldPollOnlineCount)
   val displayRequestState = rememberUpdatedState(displayRequest)
@@ -1206,7 +1161,7 @@ fun PlayerScreen(
       playbackDurationState.longValue = player.duration.takeIf { it != C.TIME_UNSET }
         ?: playbackDurationState.longValue
       playbackBufferedPercentageState.longValue = player.bufferedPercentage.toLong()
-      currentCodecText = player.videoFormat?.codecs?.codecLabelFromCodecs()
+      currentCodecText = player.videoFormat?.displayCodecLabel()
         ?: (playerState as? PlayerScreenState.Ready)?.info?.videoTracks?.firstOrNull()?.codecLabel().orEmpty()
       if (showClockState.value) {
         val nextClockMinuteKey = currentClockMinuteKey()
@@ -1261,12 +1216,12 @@ fun PlayerScreen(
     warnedAirJumpIds = emptySet()
     skippedAirJumpIds = emptySet()
     lastAirJumpPositionMs = 0L
-    if (!airJumpAssistantEnabled || displayRequest.bvid.isBlank()) {
+    if (!airJumpAssistantEnabled || displayRequest.bvid.isBlank() || displayRequest.cid <= 0L) {
       return@LaunchedEffect
     }
     airJumpSegments = runCatching {
       playbackRepository.getAirJumpSegments(displayRequest.bvid)
-    }.getOrDefault(emptyList())
+    }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
   }
 
   LaunchedEffect(danmakuSettings.enabled, displayRequest.cid) {
@@ -1288,7 +1243,8 @@ fun PlayerScreen(
   LaunchedEffect(seekPreviewSpritesEnabled, displayRequest.bvid, displayRequest.cid) {
     videoshotData = null
     videoshotSprites = emptyMap()
-    if (!seekPreviewSpritesEnabled || displayRequest.bvid.isBlank()) {
+    // Wait for the resolved CID so the index is fetched once per video.
+    if (!seekPreviewSpritesEnabled || displayRequest.bvid.isBlank() || displayRequest.cid <= 0L) {
       return@LaunchedEffect
     }
     videoshotData = runCatching {
@@ -1296,45 +1252,67 @@ fun PlayerScreen(
     }.getOrNull()
   }
 
-  LaunchedEffect(seekPreviewSpritesEnabled, videoshotData?.images, previewPositionMs, playbackDurationState.longValue) {
+  val spritePreloadAllowed = previewing || playerActuallyPlaying
+  LaunchedEffect(seekPreviewSpritesEnabled, videoshotData?.images, spritePreloadAllowed) {
     val data = videoshotData ?: return@LaunchedEffect
-    if (!seekPreviewSpritesEnabled) return@LaunchedEffect
-    val targetUrls = data.previewSpriteUrls(
-      previewPositionMs = previewPositionMs,
-      playbackPositionMs = playbackPositionState.longValue,
-      durationMs = playbackDurationState.longValue,
-      cachedUrls = videoshotSprites.keys,
-    )
-
-    targetUrls.forEach { url ->
-      val image = runCatching {
-        playbackRepository.getVideoshotImageBytes(url)?.decodeImageBitmapOrNull()
-      }.getOrNull() ?: return@forEach
-      videoshotSprites = videoshotSprites.withBoundedSprite(url, image)
+    // Sprites are ~1.5 MB each; keep them off the network until the first segments have played.
+    if (!seekPreviewSpritesEnabled || !spritePreloadAllowed) return@LaunchedEffect
+    snapshotFlow { previewPositionState.value }.collectLatest { preview ->
+      val targetUrls = data.previewSpriteUrls(
+        previewPositionMs = preview,
+        playbackPositionMs = playbackPositionState.longValue,
+        durationMs = playbackDurationState.longValue,
+        cachedUrls = videoshotSprites.keys,
+      )
+      targetUrls.forEach { url ->
+        val image = runCatching {
+          playbackRepository.getVideoshotImageBytes(url)?.let { bytes ->
+            withContext(Dispatchers.Default) { bytes.decodeImageBitmapOrNull() }
+          }
+        }.getOrNull() ?: return@forEach
+        videoshotSprites = videoshotSprites.withBoundedSprite(url, image)
+      }
     }
   }
 
+
   LaunchedEffect(Unit) {
     withFrameNanos { }
-    runCatching { controlsFocusRequester.requestFocus() }
+    controlsFocusRequester.requestFocus()
+  }
+  LaunchedEffect(playerState) {
+    if (playerState is PlayerScreenState.Failed) {
+      withFrameNanos { }
+      runCatching { playerErrorFocusRequester.requestFocus() }
+    }
   }
 
-  LaunchedEffect(controlsVisible, playerState, activePanel, previewPositionMs, playbackPaused, touchSeekActive) {
-    if (controlsVisible && playerState is PlayerScreenState.Ready) {
+  LaunchedEffect(playerState, activePanel, previewing, playbackPaused, touchSeekActive) {
+    if (activePanel == PlayerPanel.Interaction || activePanel == PlayerPanel.Comments || activePanel == PlayerPanel.UpSpace ||
+      playerState !is PlayerScreenState.Ready
+    ) return@LaunchedEffect
+    // Observed here rather than as a key, so showing or hiding the chrome does not recompose the whole player.
+    snapshotFlow { controlsVisible }.collectLatest { visible ->
+      if (!visible) return@collectLatest
       runCatching { controlsFocusRequester.requestFocus() }
       if (!playbackPaused && !touchSeekActive) {
-        delay(BiliMotion.PlayerControlsAutoHideMs)
-        if (activePanel == PlayerPanel.None && previewPositionMs == null && !playbackPaused && !touchSeekActive) {
-          controlsVisible = false
+        controlsInteractions.onStart { emit(Unit) }.collectLatest {
+          delay(BiliMotion.PlayerControlsAutoHideMs)
+          if (activePanel == PlayerPanel.None && previewPositionMs == null && !playbackPaused && !touchSeekActive) {
+            controlsVisible = false
+          }
         }
       }
     }
   }
 
-  LaunchedEffect(previewPositionMs, seekPreviewSpritesEnabled, touchSeekActive) {
-    if (previewPositionMs != null && !seekPreviewSpritesEnabled && !touchSeekActive) {
-      delay(BiliMotion.PlayerSeekPreviewAutoCommitMs)
-      commitPreviewSeek()
+  LaunchedEffect(seekPreviewSpritesEnabled, touchSeekActive) {
+    if (seekPreviewSpritesEnabled || touchSeekActive) return@LaunchedEffect
+    snapshotFlow { previewPositionState.value }.collectLatest { preview ->
+      if (preview != null) {
+        delay(BiliMotion.PlayerSeekPreviewAutoCommitMs)
+        commitPreviewSeek()
+      }
     }
   }
 
@@ -1343,39 +1321,24 @@ fun PlayerScreen(
       .fillMaxSize()
       .background(BiliColors.VideoBlack)
       .focusRequester(controlsFocusRequester)
+      .focusProperties { canFocus = activePanel != PlayerPanel.Interaction && activePanel != PlayerPanel.Comments && activePanel != PlayerPanel.UpSpace }
       .focusable()
       .onPreviewKeyEvent { event ->
         if (event.type != KeyEventType.KeyDown) {
           return@onPreviewKeyEvent false
         }
-        if (showUnfollowConfirm) {
-          return@onPreviewKeyEvent when (event.key) {
-            Key.Back -> {
-              showUnfollowConfirm = false
-              unfollowConfirmFocusedConfirm = false
-              true
-            }
-            Key.DirectionLeft,
-            Key.DirectionRight -> {
-              unfollowConfirmFocusedConfirm = !unfollowConfirmFocusedConfirm
-              showControls()
-              true
-            }
-            Key.DirectionCenter,
-            Key.Enter,
-            Key.NumPadEnter -> {
-              if (unfollowConfirmFocusedConfirm) {
-                setUpFollowStatus(false)
-              } else {
-                showUnfollowConfirm = false
-                unfollowConfirmFocusedConfirm = false
-              }
-              showControls()
-              true
-            }
-            else -> true
+        controlsInteractions.tryEmit(Unit)
+
+        if (activePanel == PlayerPanel.Comments || activePanel == PlayerPanel.UpSpace) return@onPreviewKeyEvent false
+        if (activePanel == PlayerPanel.Interaction) {
+          if (event.key == Key.Back || event.key == Key.Menu) {
+            closePanelOrControls()
+            controlsFocusRequester.requestFocus()
+            return@onPreviewKeyEvent true
           }
+          return@onPreviewKeyEvent false
         }
+
         if (playerState !is PlayerScreenState.Ready && event.key != Key.Back) {
           return@onPreviewKeyEvent false
         }
@@ -1409,21 +1372,14 @@ fun PlayerScreen(
                       openPanel(PlayerPanel.Main)
                     }
                   }
-                  PlayerPanel.UpVideos -> {
-                    if (focusedPanelIndex == UpFocusFollow) {
-                      focusedPanelIndex = UpFocusSort
-                      showControls()
-                    } else {
-                      closePanelOrControls()
-                    }
-                  }
+                  PlayerPanel.Episodes, PlayerPanel.RelatedVideos, PlayerPanel.Interaction -> changePanelFocus(-1)
                   else -> closePanelOrControls()
                 }
               }
               previewPositionMs != null -> updatePreviewSeek(-SeekStepMs)
               progressFocused -> updatePreviewSeek(-SeekStepMs, revealControls = true)
               controlsVisible -> moveFocusedControl(-1)
-              else -> updatePreviewSeek(-SeekStepMs, revealControls = false)
+              else -> updatePreviewSeek(-SeekStepMs, revealControls = true)
             }
             true
           }
@@ -1433,32 +1389,37 @@ fun PlayerScreen(
                 when {
                   activePanel == PlayerPanel.Main -> activateFocusedPanelItem()
                   activePanel == PlayerPanel.Danmaku -> adjustFocusedDanmakuSetting(1)
-                  activePanel == PlayerPanel.UpVideos && focusedPanelIndex == UpFocusSort -> {
-                    focusedPanelIndex = UpFocusFollow
-                    showControls()
-                  }
+                  activePanel in listOf(PlayerPanel.Episodes, PlayerPanel.RelatedVideos, PlayerPanel.Interaction) -> changePanelFocus(1)
                 }
               }
               previewPositionMs != null -> updatePreviewSeek(SeekStepMs)
               progressFocused -> updatePreviewSeek(SeekStepMs, revealControls = true)
               controlsVisible -> moveFocusedControl(1)
-              else -> updatePreviewSeek(SeekStepMs, revealControls = false)
+              else -> updatePreviewSeek(SeekStepMs, revealControls = true)
             }
             true
           }
           Key.DirectionUp -> {
             when {
+              activePanel in listOf(PlayerPanel.Episodes, PlayerPanel.RelatedVideos, PlayerPanel.Interaction) -> closePanelOrControls()
               activePanel != PlayerPanel.None -> changePanelFocus(-1)
-	              controlsVisible && !progressFocused -> overlayFocusStateHolder.focusProgress()
-              else -> Unit
+              controlsVisible -> {
+                previewPositionMs = null
+                overlayFocusStateHolder.moveVerticalFocus(-1)
+              }
+              else -> showControls()
             }
             true
           }
           Key.DirectionDown -> {
             when {
+              activePanel in listOf(PlayerPanel.Episodes, PlayerPanel.RelatedVideos, PlayerPanel.Interaction) -> Unit
               activePanel != PlayerPanel.None -> changePanelFocus(1)
-	              playbackPaused && controlsVisible && progressFocused -> overlayFocusStateHolder.clearProgressFocus()
-              else -> toggleControlsFromRemoteMenu()
+	              controlsVisible -> {
+                previewPositionMs = null
+                overlayFocusStateHolder.moveVerticalFocus(1)
+              }
+              else -> showControls()
             }
             true
           }
@@ -1502,6 +1463,7 @@ fun PlayerScreen(
             playerLoadStateHolder.retry()
           },
           onBack = ::exitPlayer,
+          playerErrorFocusRequester = playerErrorFocusRequester,
         )
         is PlayerScreenState.Ready -> {
           PlayerDanmakuLayer(
@@ -1509,18 +1471,18 @@ fun PlayerScreen(
             settings = danmakuSettings,
             positionState = playbackPositionState,
             syncToken = danmakuSyncToken,
-            isPlaying = playerActuallyPlaying && previewPositionMs == null && !completionReported,
+            isPlaying = playerActuallyPlaying && !previewing && !completionReported,
             playbackSpeed = playbackSpeed,
             lowSpecMode = performancePolicy.lowSpecMode,
             modifier = Modifier.fillMaxSize(),
           )
+
           PlayerTouchGestureLayer(
             enabled = interactionMode == InteractionMode.Touch && playerExitJob?.isActive != true,
             activePanel = activePanel,
-            controlsVisible = controlsVisible,
-            previewPositionMs = previewPositionMs,
+            controlsVisible = { controlsVisible },
+            previewing = previewing,
             completionReported = completionReported,
-            showUnfollowConfirm = showUnfollowConfirm,
             playbackSpeed = playbackSpeed,
             player = player,
             audioManager = audioManager,
@@ -1582,73 +1544,70 @@ fun PlayerScreen(
 	            },
             modifier = Modifier.fillMaxSize(),
           )
-        if (touchMode) {
-          PlayerPassiveStatusChrome(
-            positionState = playbackPositionState,
-            durationState = playbackDurationState,
-            airJumpSegments = airJumpSegments,
-            showClock = showClock && !controlsVisible,
-            clockText = clockText,
-            showMiniProgressBar = showMiniProgressBar && !controlsVisible,
-          )
-        } else {
+        if (!touchMode) {
           PlayerTvChrome(
             request = displayRequest,
             info = state.info,
             onlineCountText = onlineCountText,
             currentCodecText = currentCodecText,
-            controlsVisible = controlsVisible,
-            focusedControl = focusedControl,
-            progressFocused = progressFocused,
+            controlsVisible = { controlsVisible && activePanel == PlayerPanel.None },
+            isPlaying = playerActuallyPlaying,
+            focusedControlState = overlayFocusStateHolder.focusedControlState,
+            progressFocusedState = overlayFocusStateHolder.progressFocusedState,
             danmakuSettings = danmakuSettings,
             positionState = playbackPositionState,
             durationState = playbackDurationState,
             bufferedPercentageState = playbackBufferedPercentageState,
             airJumpSegments = airJumpSegments,
-            previewPositionMs = previewPositionMs,
+            previewPositionState = previewPositionState,
             showClock = showClock,
             clockText = clockText,
-            showMiniProgressBar = showMiniProgressBar,
           )
         }
         PlayerSharedOverlay(
           request = displayRequest,
+          upSpacePageState = upSpacePageState,
+          commentsState = playerComments,
           info = state.info,
           metadata = metadata,
+          videoRepository = videoRepository,
+          isLoggedIn = isLoggedIn,
           sidePanelVideos = sidePanelVideos,
           sidePanelLoading = sidePanelLoading,
-          comments = comments,
-          commentsLoading = commentsLoading,
-          upVideoOrder = upVideoOrder,
-          upFollowed = upFollowed,
-          upFollowLoading = upFollowLoading,
-          playbackPaused = playbackPaused,
+          sidePanelFailed = sidePanelState.failed,
+          loadComments = {
+            val aid = displayRequest.aid.takeIf { it > 0L } ?: resolveDisplayMetadata()?.aid
+              ?: error("Video metadata unavailable")
+            playbackRepository.getComments(aid)
+          },
+          playbackRepository = playbackRepository,
+          onPanelVideoSelected = { video ->
+            coroutineScope.launch {
+              saveAndReportProgressNow()
+              startPlaybackRequest(video.toPlaybackRequest(), clearMetadata = true)
+            }
+          },
+          onContentDismiss = {
+            openPanel(PlayerPanel.None)
+            controlsFocusRequester.requestFocus()
+          },
+          showPauseIndicator = touchMode && playbackPaused,
           seekPreviewSpritesEnabled = seekPreviewSpritesEnabled,
           videoshotData = videoshotData,
           videoshotSprites = videoshotSprites,
           currentCodecText = currentCodecText,
-          showUnfollowConfirm = showUnfollowConfirm,
-          unfollowConfirmFocusedConfirm = unfollowConfirmFocusedConfirm,
           activePanel = activePanel,
           focusedPanelIndex = focusedPanelIndex,
           playbackSpeed = playbackSpeed,
           danmakuSettings = danmakuSettings,
           durationState = playbackDurationState,
-          previewPositionMs = previewPositionMs,
+          previewPositionState = previewPositionState,
           previewDeltaMs = if (touchGestureSeekActive) touchGestureSeekDeltaMs else null,
           onDismissPanel = if (touchMode) ::dismissTouchPanel else null,
           onSettingsRowClick = if (touchMode) ::activateTouchSettingsRow else null,
           onSettingsRowAdjust = if (touchMode) ::adjustTouchSettingsRow else null,
           onEpisodeClick = if (touchMode) ::activateTouchEpisode else null,
           onVideoClick = if (touchMode) ::activateTouchVideo else null,
-          onUpSortClick = if (touchMode) ::activateTouchUpSort else null,
-          onUpFollowClick = if (touchMode) ::activateTouchUpFollow else null,
-          onUnfollowCancel = if (touchMode) ::cancelTouchUnfollow else null,
-          onUnfollowConfirm = if (touchMode) {
-            { setUpFollowStatus(false) }
-          } else {
-            null
-          },
         )
         if (touchMode) {
           PlayerTouchOverlay(
@@ -1704,39 +1663,46 @@ fun PlayerScreen(
             )
           }
         }
+
       }
     }
-    if (showClock && playerState !is PlayerScreenState.Ready) {
-      ClockOverlay(
-        clockText = clockText,
-        modifier = Modifier
-          .align(Alignment.TopEnd)
-          .padding(
-            top = BiliSizing.ClockOverlayTopPadding,
-            end = BiliSizing.ClockOverlayEndPadding,
-          ),
-        )
-    }
+
     }
   }
 }
 
 @Composable
-private fun PlayerLoadingOverlay() {
+internal fun PlayerLoadingOverlay() {
+  val label = stringResource(R.string.player_loading)
+  val phase = rememberInfiniteTransition(label = "playerLoading").animateFloat(
+    initialValue = 0f,
+    targetValue = BiliSizing.PlayerLoadingSpokeCount.toFloat(),
+    animationSpec = infiniteRepeatable(tween(BiliMotion.PlayerLoadingCycleMs, easing = LinearEasing)),
+    label = "loadingSpoke",
+  )
   Box(
-    modifier = Modifier.fillMaxSize(),
+    modifier = Modifier.fillMaxSize().background(BiliColors.VideoBlack),
     contentAlignment = Alignment.Center,
   ) {
-    Column(
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(BiliSpacing.Lg),
-    ) {
-      CircularProgressIndicator(color = BiliColors.BiliPink)
-      Text(
-        text = stringResource(R.string.player_loading),
-        color = BiliColors.TextPrimary,
-        fontSize = BiliTypography.Body,
-      )
+    Canvas(Modifier.size(BiliSizing.PlayerLoadingSize).semantics {
+      contentDescription = label
+      progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
+    }) {
+      val count = BiliSizing.PlayerLoadingSpokeCount
+      val step = phase.value.toInt()
+      val stroke = BiliSizing.PlayerLoadingStrokeWidth.toPx()
+      repeat(count) { index ->
+        val alpha = ((index - step + count) % count + 1).toFloat() / count
+        rotate(360f * index / count) {
+          drawLine(
+            color = BiliColors.TextPrimary.copy(alpha = alpha),
+            start = Offset(center.x, stroke / 2f),
+            end = Offset(center.x, center.y * (1f - BiliSizing.PlayerLoadingInnerRadiusFraction)),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round,
+          )
+        }
+      }
     }
   }
 }
@@ -1747,12 +1713,14 @@ private fun PlayerFailedOverlay(
   touchMode: Boolean,
   onRetry: () -> Unit,
   onBack: () -> Unit,
+  playerErrorFocusRequester: FocusRequester,
 ) {
   Box(modifier = Modifier.fillMaxSize()) {
     FeedStatusScreen(
       message = message,
       actionLabel = stringResource(R.string.action_retry),
       onAction = onRetry,
+      actionFocusRequester = playerErrorFocusRequester,
     )
     if (touchMode) {
       PlayerFailedBackButton(
@@ -1760,8 +1728,8 @@ private fun PlayerFailedOverlay(
         modifier = Modifier
           .align(Alignment.TopStart)
           .padding(
-            start = BiliSizing.PlayerTouchOverlayHorizontalPadding,
-            top = BiliSizing.PlayerTouchTopPadding,
+            start = BiliSizing.TvSafeAreaHorizontalPadding,
+            top = BiliSizing.TvSafeAreaVerticalPadding,
           ),
       )
     }
@@ -1866,10 +1834,13 @@ private fun stepInt(current: Int, values: List<Int>, delta: Int): Int {
   return values[(index + delta).coerceIn(0, values.lastIndex)]
 }
 
-private fun VideoSummary.toPlaybackRequest(): PlaybackRequest {
+internal fun VideoSummary.toPlaybackRequest(forceStartPosition: Boolean = false): PlaybackRequest {
   val advanceToNextEpisode = shouldAdvanceToNextHistoryEpisode()
   return PlaybackRequest(
     bvid = bvid,
+    episodeId = episodeId,
+    seasonId = seasonId,
+    forceStartPosition = forceStartPosition,
     cid = cid,
     title = title,
     startPositionMs = progress
@@ -1953,10 +1924,9 @@ private fun Context.createPlayerWakeLock(): PowerManager.WakeLock? {
 private fun PlayerTouchGestureLayer(
   enabled: Boolean,
   activePanel: PlayerPanel,
-  controlsVisible: Boolean,
-  previewPositionMs: Long?,
+  controlsVisible: () -> Boolean,
+  previewing: Boolean,
   completionReported: Boolean,
-  showUnfollowConfirm: Boolean,
   playbackSpeed: Float,
   player: ExoPlayer,
   audioManager: AudioManager?,
@@ -1994,29 +1964,25 @@ private fun PlayerTouchGestureLayer(
       .fillMaxSize()
       .pointerInput(
         activePanel,
-        controlsVisible,
-        previewPositionMs,
+        controlsVisible(),
+        previewing,
         completionReported,
-        showUnfollowConfirm,
         playbackSpeed,
       ) {
         detectTapGestures(
           onTap = {
-            if (!showUnfollowConfirm) {
-              onSingleTap()
-            }
+            onSingleTap()
           },
           onDoubleTap = {
-            if (!showUnfollowConfirm && activePanel == PlayerPanel.None && previewPositionMs == null && !completionReported) {
+            if (activePanel == PlayerPanel.None && !previewing && !completionReported) {
               endSpeedBoostIfNeeded()
               onDoubleTap()
             }
           },
           onLongPress = {
             if (
-              !showUnfollowConfirm &&
               activePanel == PlayerPanel.None &&
-              previewPositionMs == null &&
+              !previewing &&
               !completionReported &&
               player.isPlaying
             ) {
@@ -2036,7 +2002,6 @@ private fun PlayerTouchGestureLayer(
       .pointerInput(
         activePanel,
         completionReported,
-        showUnfollowConfirm,
         edgeSwipeWidthPx,
         bottomGestureIgnoreHeightPx,
         speedBoostActive,
@@ -2063,7 +2028,6 @@ private fun PlayerTouchGestureLayer(
             maxVolume = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 1
             initialVolume = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC)?.coerceIn(0, maxVolume) ?: 0
             if (
-              showUnfollowConfirm ||
               activePanel != PlayerPanel.None ||
               completionReported ||
               speedBoostActive ||
@@ -2212,21 +2176,17 @@ private fun PlayerTouchFeedbackOverlay(
     PlayerTouchFeedbackType.Volume -> stringResource(R.string.player_touch_volume, feedback.percent)
     PlayerTouchFeedbackType.SpeedBoost -> stringResource(R.string.player_touch_speed_boost)
   }
-
   Box(
     modifier = modifier
       .size(feedbackSize)
-      .clip(shape)
-      .biliLiquidGlassSurface(
-        enabled = refined && performancePolicy.liquidGlassCardsEnabled,
-        shape = shape,
-        surfaceColor = BiliColors.PlayerPanel.copy(alpha = surfaceAlpha),
-        borderColor = BiliColors.TextPrimary.copy(alpha = borderAlpha),
-        borderWidth = BiliFocus.RestingBorderWidth,
-      )
       .background(
-        color = BiliColors.Transparent,
-        shape = RoundedCornerShape(BiliRadius.Panel),
+        color = BiliColors.PlayerPanel.copy(alpha = surfaceAlpha),
+        shape = shape,
+      )
+      .border(
+        width = BiliFocus.RestingBorderWidth,
+        color = BiliColors.TextPrimary.copy(alpha = borderAlpha),
+        shape = shape,
       ),
     contentAlignment = Alignment.Center,
   ) {
@@ -2264,7 +2224,7 @@ private fun PlayerTouchSpeedBoostOverlay(
       )
       .border(
         width = BiliFocus.RestingBorderWidth,
-        color = BiliColors.BiliPink.copy(alpha = BiliFocus.PlayerTouchFeedbackTrackAlpha),
+        color = BiliColors.TextPrimary.copy(alpha = BiliFocus.PlayerTouchFeedbackTrackAlpha),
         shape = shape,
       )
       .padding(
@@ -2280,7 +2240,7 @@ private fun PlayerTouchSpeedBoostOverlay(
     Icon(
       painter = painterResource(R.drawable.ic_player_speed_boost),
       contentDescription = stringResource(R.string.player_touch_speed_boost),
-      tint = BiliColors.BiliPink,
+      tint = BiliColors.TextPrimary,
       modifier = Modifier.size(BiliSizing.PlayerTouchSpeedBoostIconSize),
     )
     Text(
@@ -2309,7 +2269,7 @@ private fun PlayerTouchFeedbackProgressRing(
       style = stroke,
     )
     drawArc(
-      color = BiliColors.BiliPink,
+      color = BiliColors.TextPrimary,
       startAngle = -90f,
       sweepAngle = percent.coerceIn(0, 100) * 3.6f,
       useCenter = false,
@@ -2358,3 +2318,31 @@ private val DanmakuOpacityOptions = listOf(0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0
 private val DanmakuFontSizeOptions = listOf(16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36)
 private val DanmakuAreaOptions = listOf(0.25f, 0.5f, 0.75f, 1.0f)
 private val DanmakuSpeedOptions = listOf(3, 4, 5, 6, 7)
+private fun Format.displayCodecLabel(): String {
+  return buildList {
+    codecs?.codecLabelFromCodecs()?.let(::add)
+    if (
+      colorInfo?.colorTransfer == C.COLOR_TRANSFER_ST2084 ||
+      colorInfo?.colorTransfer == C.COLOR_TRANSFER_HLG
+    ) {
+      add("HDR")
+    }
+  }.joinToString(separator = " ")
+}
+
+/** Bilibili refusals mapped to what the viewer can act on, instead of raw API codes. */
+internal fun Context.playbackLoadErrorMessage(error: Exception): String = when (error) {
+  is com.kirin.bilitv.core.network.BiliApiCodeException -> when (error.code) {
+    PaidOrRegionCode -> getString(
+      if (error.biliMessage.contains("地区")) R.string.player_error_region else R.string.player_error_paid,
+    )
+    -404, 62002, 62004 -> getString(R.string.player_error_not_found)
+    -403 -> getString(R.string.player_error_forbidden)
+    -352, -412 -> getString(R.string.player_error_risk_control)
+    else -> error.biliMessage.ifBlank { getString(R.string.player_error_unknown) }
+  }
+  is java.io.IOException -> getString(R.string.player_error_network)
+  else -> error.message ?: getString(R.string.player_error_unknown)
+}
+
+private const val PaidOrRegionCode = -10403

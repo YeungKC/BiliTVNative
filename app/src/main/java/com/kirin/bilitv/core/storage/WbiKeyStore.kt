@@ -1,6 +1,8 @@
 package com.kirin.bilitv.core.storage
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -21,9 +23,11 @@ data class WbiKeys(
   }
 }
 
-class WbiKeyStore(private val context: Context) {
+class WbiKeyStore(private val dataStore: DataStore<Preferences>) {
+  constructor(context: Context) : this(context.biliDataStore)
+
   suspend fun load(): WbiKeys? {
-    return context.biliDataStore.data.map { preferences ->
+    return dataStore.data.map { preferences ->
       val imgKey = preferences[Keys.ImgKey]
       val subKey = preferences[Keys.SubKey]
       val updatedAtMillis = preferences[Keys.UpdatedAtMillis]
@@ -36,7 +40,7 @@ class WbiKeyStore(private val context: Context) {
   }
 
   suspend fun save(keys: WbiKeys) {
-    context.biliDataStore.edit { preferences ->
+    dataStore.edit { preferences ->
       preferences[Keys.ImgKey] = keys.imgKey
       preferences[Keys.SubKey] = keys.subKey
       preferences[Keys.UpdatedAtMillis] = keys.updatedAtMillis

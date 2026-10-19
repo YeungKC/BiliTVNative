@@ -1,5 +1,6 @@
 package com.kirin.bilitv.ui.search
 
+import com.kirin.bilitv.ui.theme.navSelectedPlate
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
@@ -29,10 +30,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Text
+import com.kirin.bilitv.ui.common.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -81,6 +83,7 @@ import com.kirin.bilitv.ui.theme.LocalHomeColors
 
 @Stable
 internal class SearchFocusState {
+  var restoreGroups by mutableStateOf(false)
   var focusFirstResult by mutableStateOf(true)
   var focusedResultIndex by mutableIntStateOf(0)
   var focusedResultKey by mutableStateOf("")
@@ -107,6 +110,7 @@ internal fun SearchScreen(
   onRestoreFocusHandled: (Int) -> Unit,
   onMoveLeftToNav: () -> Boolean,
   onVideoSelected: (VideoSummary) -> Unit,
+  onLiveSelected: (com.kirin.bilitv.core.model.LiveRoomSummary) -> Unit,
 ) {
   val viewState by viewModel.viewState.collectAsStateWithLifecycle()
   val interactionMode = LocalInteractionMode.current
@@ -120,11 +124,20 @@ internal fun SearchScreen(
     return
   }
 
+  val selectedUser = viewState.collection
+  if (selectedUser != null) {
+    com.kirin.bilitv.ui.space.UpSpaceScreen(selectedUser, viewModel.videoRepository,
+      pageState = requireNotNull(viewModel.upSpacePageState),
+      onBack = { onMoveLeftToNav(); viewModel.closeCollection(); focusState.restoreGroups = true },
+      onVideoSelected = onVideoSelected)
+    return
+  }
+  val previewFocus = remember { FocusRequester() }
   var returnFocusToKeyboard by remember { mutableStateOf(false) }
   val screenFocusRequester = remember { FocusRequester() }
 
-  LaunchedEffect(viewState.activeQuery, returnFocusToKeyboard) {
-    if (viewState.activeQuery == null && returnFocusToKeyboard) {
+  LaunchedEffect(viewState.editing, returnFocusToKeyboard) {
+    if (viewState.editing && returnFocusToKeyboard) {
       withFrameNanos { }
       runCatching {
         firstItemFocusRequester.requestFocus()
@@ -140,12 +153,24 @@ internal fun SearchScreen(
       .focusRequester(screenFocusRequester)
       .focusable(),
   ) {
-    if (query == null) {
+    if (viewState.editing || query == null) {
       SearchKeyboardView(
         searchText = viewState.searchText,
         suggestions = viewState.suggestions,
         searchHistory = viewState.searchHistory,
         keyboardFocusRequester = firstItemFocusRequester,
+        onMoveToResults = { runCatching { previewFocus.requestFocus() }.getOrDefault(false) },
+        resultsContent = if (query == null) null else ({
+          SearchGroupedResults(query, viewState.resultState, viewModel, focusState, previewFocus,
+            onLiveSelected = onLiveSelected,
+            onMoveUp = { runCatching { firstItemFocusRequester.requestFocus() }.getOrDefault(false) },
+            onMoveLeft = { runCatching { firstItemFocusRequester.requestFocus() }.getOrDefault(false) },
+            onVideoSelected = onVideoSelected,
+            onBeforeOpenCollection = { onMoveLeftToNav() },
+            horizontalPadding = BiliSpacing.Lg,
+            restoreFocus = focusState.restoreGroups || restoreFocusRequestKey > 0,
+            onRestored = { focusState.restoreGroups = false; onRestoreFocusHandled(restoreFocusRequestKey) })
+        }),
         onMoveLeftToNav = onMoveLeftToNav,
         onTextChange = { nextText ->
           viewModel.updateSearchText(nextText)
@@ -169,6 +194,7 @@ internal fun SearchScreen(
       )
     } else {
       SearchResultsView(
+        onLiveSelected = onLiveSelected,
         query = query,
         viewModel = viewModel,
         viewState = viewState,
@@ -178,6 +204,7 @@ internal fun SearchScreen(
         onRestoreFocusHandled = onRestoreFocusHandled,
         onMoveLeftToNav = onMoveLeftToNav,
         onBackToKeyboard = {
+          onMoveLeftToNav()
           viewModel.backToKeyboard()
           returnFocusToKeyboard = true
         },
@@ -364,7 +391,7 @@ private fun SearchTouchActionButton(
   ) {
     Text(
       text = label,
-      color = if (action) BiliColors.TextPrimary else homeColors.textSecondary,
+      color = if (action) homeColors.textPrimary else homeColors.textSecondary,
       fontSize = BiliTypography.BodySmall,
       fontWeight = FontWeight.Bold,
       maxLines = 1,
@@ -461,6 +488,7 @@ private fun SearchTouchResultsView(
           onAction = {
             viewModel.retry()
           },
+          actionFocusRequester = firstResultFocusRequester,
         )
         is SearchResultState.Success -> SearchResultGrid(
           videos = currentState.videos,
@@ -506,7 +534,7 @@ private fun SearchTouchResultsHeader(
     Text(
       text = stringResource(R.string.search_results_title, convertChineseText(query)),
       color = homeColors.textPrimary,
-      fontSize = BiliTypography.SectionTitle,
+      fontSize = BiliTypography.ScreenTitle,
       fontWeight = FontWeight.Bold,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
@@ -559,7 +587,7 @@ private fun SearchTouchSortButton(
   ) {
     Text(
       text = stringResource(option.titleRes),
-      color = if (selected) BiliColors.TextPrimary else homeColors.textSecondary,
+      color = if (selected) homeColors.textPrimary else homeColors.textSecondary,
       fontSize = BiliTypography.HomeSectionTab,
       lineHeight = BiliTypography.HomeSectionTabLineHeight,
       fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
@@ -572,23 +600,33 @@ private fun SearchTouchSortButton(
 }
 
 @Composable
-private fun SearchKeyboardView(
+internal fun SearchKeyboardView(
   searchText: String,
   suggestions: List<String>,
   searchHistory: List<String>,
   keyboardFocusRequester: FocusRequester,
+  resultsContent: (@Composable () -> Unit)? = null,
+  onMoveToResults: () -> Boolean = { false },
   onMoveLeftToNav: () -> Boolean,
   onTextChange: (String) -> Unit,
   onClearSearchHistory: () -> Unit,
   onSearch: (String) -> Unit,
 ) {
+  val suggestionFocus = remember { FocusRequester() }
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .padding(BiliSizing.ContentPadding),
+      .padding(
+        start = BiliSizing.TvSafeAreaHorizontalPadding,
+        top = BiliSizing.TvSafeAreaVerticalPadding,
+        end = BiliSizing.TvSafeAreaHorizontalPadding,
+        bottom = BiliSizing.TvSafeAreaVerticalPadding,
+      ),
   ) {
     Row(
-      modifier = Modifier.fillMaxSize(),
+      modifier = Modifier
+        .fillMaxWidth()
+        .weight(1f),
       verticalAlignment = Alignment.Top,
     ) {
       Column(
@@ -597,7 +635,15 @@ private fun SearchKeyboardView(
           .fillMaxHeight(),
         verticalArrangement = Arrangement.Top,
       ) {
-        SearchInputText(searchText = searchText)
+        SearchInputText(
+          searchText = searchText,
+          onTextChange = onTextChange,
+          onSearch = onSearch,
+          onMoveUpToNav = { true },
+          onMoveRight = {
+            if (suggestions.isNotEmpty()) suggestionFocus.requestFocus() else onMoveToResults()
+          },
+        )
         Spacer(modifier = Modifier.height(BiliSpacing.Md))
         Row(
           horizontalArrangement = Arrangement.spacedBy(BiliSpacing.Md),
@@ -608,8 +654,7 @@ private fun SearchKeyboardView(
           SearchKeyboardButton(
             label = stringResource(R.string.search_action_clear),
             modifier = Modifier
-              .weight(1f)
-              .focusRequester(keyboardFocusRequester),
+              .weight(1f),
             onMoveLeft = onMoveLeftToNav,
             onClick = {
               onTextChange("")
@@ -631,6 +676,7 @@ private fun SearchKeyboardView(
             onTextChange(searchText + key)
           },
           onMoveLeftToNav = onMoveLeftToNav,
+          firstKeyFocusRequester = keyboardFocusRequester,
         )
         Spacer(modifier = Modifier.height(BiliSpacing.Lg))
         SearchKeyboardButton(
@@ -645,6 +691,32 @@ private fun SearchKeyboardView(
           },
         )
       }
+      if (resultsContent != null || searchText.isNotBlank()) {
+        Column(Modifier.weight(1f).fillMaxHeight()) {
+          if (suggestions.isNotEmpty()) {
+            LazyRow(
+              contentPadding = PaddingValues(horizontal = BiliSpacing.Lg, vertical = BiliSpacing.Md),
+              horizontalArrangement = Arrangement.spacedBy(BiliSpacing.Sm),
+            ) {
+              itemsIndexed(suggestions, key = { _, suggestion -> suggestion }) { index, suggestion ->
+                Box(Modifier.width(BiliSizing.SearchResultCardWidth)
+                  .then(if (index == 0) Modifier.focusRequester(suggestionFocus) else Modifier)
+                  .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) false else when (event.key) {
+                      Key.DirectionLeft -> if (index == 0) keyboardFocusRequester.requestFocus() else false
+                      Key.DirectionDown -> onMoveToResults()
+                      Key.DirectionUp -> onMoveLeftToNav()
+                      else -> false
+                    }
+                  }) {
+                  SearchSuggestionItem(suggestion, convertChineseText(suggestion)) { onSearch(suggestion) }
+                }
+              }
+            }
+          }
+          Box(Modifier.weight(1f).fillMaxWidth()) { resultsContent?.invoke() }
+        }
+      } else {
       SearchSuggestionPanel(
         searchText = searchText,
         suggestions = suggestions,
@@ -655,45 +727,74 @@ private fun SearchKeyboardView(
         onClearSearchHistory = onClearSearchHistory,
         modifier = Modifier.weight(1f),
       )
+      }
     }
   }
 }
 
 @Composable
-private fun SearchInputText(searchText: String) {
-  val homeColors = LocalHomeColors.current
-  val placeholder = stringResource(R.string.search_input_placeholder)
-  val displayText = if (searchText.isBlank()) placeholder else convertChineseText(searchText)
-
-  Box(
-    modifier = Modifier
-      .fillMaxWidth()
-      .height(BiliSizing.SearchInputHeight)
-      .background(homeColors.glassSurfaceStrong, RoundedCornerShape(BiliRadius.Card))
+private fun SearchInputText(
+  searchText: String,
+  onTextChange: (String) -> Unit,
+  onSearch: (String) -> Unit,
+  onMoveUpToNav: () -> Boolean,
+  onMoveRight: () -> Boolean = { false },
+  modifier: Modifier = Modifier,
+) {
+  val colors = LocalHomeColors.current
+  val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+  val shape = RoundedCornerShape(BiliRadius.Card)
+  var focused by remember { mutableStateOf(false) }
+  // Read-only until OK: landing on the field must not throw the system keyboard over half the screen.
+  var editing by remember { mutableStateOf(false) }
+  BasicTextField(
+    value = searchText,
+    onValueChange = onTextChange,
+    readOnly = !editing,
+    singleLine = true,
+    // The focused field uses the light focus fill, so text and cursor switch to the focus ink.
+    textStyle = TextStyle(color = if (focused) colors.focusedText else colors.textPrimary, fontSize = BiliTypography.SearchInput),
+    cursorBrush = SolidColor(if (focused) colors.focusedText else colors.accent),
+    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+    keyboardActions = KeyboardActions(onSearch = { keyboard?.hide(); onSearch(searchText) }),
+    modifier = modifier.fillMaxWidth().height(BiliSizing.SearchInputHeight)
+      .onFocusChanged {
+        focused = it.isFocused
+        if (!it.isFocused) editing = false
+      }
+      .onPreviewKeyEvent {
+        if (it.type == KeyEventType.KeyDown) {
+          when (it.key) {
+            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> { editing = true; keyboard?.show(); true }
+            Key.DirectionUp -> onMoveUpToNav()
+            Key.DirectionRight -> onMoveRight()
+            else -> false
+          }
+        } else false
+      }
+      .background(if (focused) colors.cardFocusedSurface else colors.cardSurface, shape)
       .padding(horizontal = BiliSpacing.Lg),
-    contentAlignment = Alignment.CenterStart,
-  ) {
-    Text(
-      text = displayText,
-      color = if (searchText.isBlank()) homeColors.textTertiary else homeColors.textPrimary,
-      fontSize = BiliTypography.SearchInput,
-      fontWeight = FontWeight.Bold,
-      maxLines = 1,
-      overflow = TextOverflow.Ellipsis,
-    )
-  }
+    decorationBox = { field ->
+      Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+        if (searchText.isEmpty()) Text(stringResource(R.string.search_input_placeholder),
+          color = if (focused) colors.focusedTextSecondary else colors.textTertiary, fontSize = BiliTypography.SearchInput)
+        field()
+      }
+    },
+  )
 }
 
 @Composable
 private fun SearchKeyGrid(
   onKeyClick: (String) -> Unit,
   onMoveLeftToNav: () -> Boolean,
+  firstKeyFocusRequester: FocusRequester,
 ) {
   Column(
     verticalArrangement = Arrangement.spacedBy(BiliSpacing.Sm),
     modifier = Modifier.fillMaxWidth(),
   ) {
-    SearchKeyboardRows.forEach { row ->
+    SearchKeyboardRows.forEachIndexed { rowIndex, row ->
       Row(
         horizontalArrangement = Arrangement.spacedBy(BiliSpacing.Sm),
         modifier = Modifier.fillMaxWidth(),
@@ -703,7 +804,9 @@ private fun SearchKeyGrid(
             label = key,
             modifier = Modifier
               .weight(1f)
-              .height(BiliSizing.SearchKeyboardButtonHeight),
+              .height(BiliSizing.SearchKeyboardButtonHeight)
+              // Entering the page lands on "A", not on the text field.
+              .then(if (rowIndex == 0 && columnIndex == 0) Modifier.focusRequester(firstKeyFocusRequester) else Modifier),
             onMoveLeft = if (columnIndex == 0) onMoveLeftToNav else null,
             onClick = {
               onKeyClick(key)
@@ -724,29 +827,42 @@ private fun SearchKeyboardButton(
   onClick: () -> Unit,
 ) {
   val homeColors = LocalHomeColors.current
-  BiliFocusableSurface(
-    scaleOnFocus = false,
-    shape = RoundedCornerShape(BiliRadius.Card),
-    onClick = onClick,
-    modifier = modifier
-      .onPreviewKeyEvent { event ->
-        if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft && onMoveLeft != null) {
-          onMoveLeft()
-        } else {
-          false
-        }
-      },
+  CompositionLocalProvider(
+    LocalBiliPerformancePolicy provides LocalBiliPerformancePolicy.current.copy(
+      cinematicVisualEffectsEnabled = false,
+    ),
   ) {
-    Box(
-      modifier = Modifier.fillMaxSize(),
-      contentAlignment = Alignment.Center,
+    BiliFocusableSurface(
+      scaleOnFocus = false,
+      shadowOnFocus = false,
+      shape = RoundedCornerShape(BiliRadius.Card),
+      focusedBorderColor = BiliColors.Transparent,
+      restingBorderColor = BiliColors.Transparent,
+      restingBorderWidth = BiliFocus.NoBorderWidth,
+      focusedBackgroundColor = homeColors.cardFocusedSurface,
+      // Keys read as keys: a grey cap at rest, a lighter one for the search action.
+      restingBackgroundColor = if (action) homeColors.navSelectedPlate() else homeColors.cardSurface,
+      onClick = onClick,
+      modifier = modifier
+        .onPreviewKeyEvent { event ->
+          if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft && onMoveLeft != null) {
+            onMoveLeft()
+          } else {
+            false
+          }
+        },
     ) {
-      Text(
-        text = label,
-        color = if (action) homeColors.accent else homeColors.textSecondary,
-        fontSize = BiliTypography.Body,
-        fontWeight = FontWeight.Bold,
-      )
+      Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center,
+      ) {
+        Text(
+          text = label,
+          color = LocalHomeColors.current.textPrimary,
+          fontSize = BiliTypography.Body,
+          fontWeight = FontWeight.SemiBold,
+        )
+      }
     }
   }
 }
@@ -869,27 +985,39 @@ private fun SearchSuggestionItem(
   onClick: () -> Unit,
 ) {
   val homeColors = LocalHomeColors.current
-  BiliFocusableSurface(
-    scaleOnFocus = false,
-    shape = RoundedCornerShape(BiliRadius.Card),
-    onClick = onClick,
-    modifier = Modifier
-      .fillMaxWidth()
-      .height(BiliSizing.SearchKeyboardButtonHeight),
+  CompositionLocalProvider(
+    LocalBiliPerformancePolicy provides LocalBiliPerformancePolicy.current.copy(
+      cinematicVisualEffectsEnabled = false,
+    ),
   ) {
-    Box(
+    BiliFocusableSurface(
+      scaleOnFocus = false,
+      shadowOnFocus = false,
+      shape = RoundedCornerShape(BiliRadius.Card),
+      focusedBorderColor = BiliColors.Transparent,
+      restingBorderColor = BiliColors.Transparent,
+      restingBorderWidth = BiliFocus.NoBorderWidth,
+      focusedBackgroundColor = homeColors.cardFocusedSurface,
+      restingBackgroundColor = BiliColors.Transparent,
+      onClick = onClick,
       modifier = Modifier
-        .fillMaxSize()
-        .padding(horizontal = BiliSpacing.Lg),
-      contentAlignment = Alignment.CenterStart,
+        .fillMaxWidth()
+        .height(BiliSizing.SearchKeyboardButtonHeight),
     ) {
-      Text(
-        text = displayText,
-        color = homeColors.textSecondary,
-        fontSize = BiliTypography.Body,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .padding(horizontal = BiliSpacing.Lg),
+        contentAlignment = Alignment.CenterStart,
+      ) {
+        Text(
+          text = displayText,
+          color = LocalHomeColors.current.textSecondary,
+          fontSize = BiliTypography.Body,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
     }
   }
 }
@@ -906,6 +1034,7 @@ private fun SearchResultsView(
   onMoveLeftToNav: () -> Boolean,
   onBackToKeyboard: () -> Unit,
   onVideoSelected: (VideoSummary) -> Unit,
+  onLiveSelected: (com.kirin.bilitv.core.model.LiveRoomSummary) -> Unit,
 ) {
   val sortFocusRequesters = remember {
     SearchSortOptions.associate { option -> option.key to FocusRequester() }
@@ -915,6 +1044,7 @@ private fun SearchResultsView(
   Column(
     modifier = Modifier
       .fillMaxSize()
+      .padding(top = BiliSizing.TvSafeAreaVerticalPadding)
       .onPreviewKeyEvent { event ->
         if (event.type == KeyEventType.KeyDown && event.key == Key.Back) {
           onBackToKeyboard()
@@ -939,7 +1069,8 @@ private fun SearchResultsView(
     )
     Box(
       modifier = Modifier
-        .fillMaxSize()
+        .weight(1f)
+        .fillMaxWidth()
         .padding(top = BiliSpacing.Lg),
     ) {
       when (val currentState = viewState.resultState) {
@@ -951,8 +1082,21 @@ private fun SearchResultsView(
           onAction = {
             viewModel.retry()
           },
+          actionFocusRequester = firstResultFocusRequester,
         )
-        is SearchResultState.Success -> SearchResultGrid(
+        is SearchResultState.Success -> if (selectedOrderKey == SearchSortOptions.first().key) {
+          SearchGroupedResults(query, currentState, viewModel, focusState, firstResultFocusRequester,
+            onLiveSelected = onLiveSelected,
+            onMoveUp = { runCatching { sortFocusRequesters.getValue(selectedOrderKey).requestFocus() }.getOrDefault(false) },
+            onMoveLeft = onMoveLeftToNav, onVideoSelected = onVideoSelected,
+            onBeforeOpenCollection = { onMoveLeftToNav() },
+            restoreFocus = focusState.focusFirstResult || focusState.restoreGroups || restoreFocusRequestKey > 0,
+            onRestored = {
+              focusState.focusFirstResult = false; focusState.restoreGroups = false
+              onRestoreFocusHandled(restoreFocusRequestKey)
+            })
+        } else {
+        SearchResultGrid(
           videos = currentState.videos,
           firstResultFocusRequester = firstResultFocusRequester,
           selectedSortFocusRequester = sortFocusRequesters.getValue(selectedOrderKey),
@@ -975,13 +1119,14 @@ private fun SearchResultsView(
           onBackToKeyboard = onBackToKeyboard,
           onVideoSelected = onVideoSelected,
         )
+        }
       }
     }
   }
 }
 
 @Composable
-private fun SearchResultsHeader(
+internal fun SearchResultsHeader(
   query: String,
   selectedOrderKey: String,
   sortFocusRequesters: Map<String, FocusRequester>,
@@ -997,13 +1142,19 @@ private fun SearchResultsHeader(
     Text(
       text = stringResource(R.string.search_results_title, convertChineseText(query)),
       color = homeColors.textPrimary,
-      fontSize = BiliTypography.SectionTitle,
+      fontSize = BiliTypography.ScreenTitle,
       fontWeight = FontWeight.Bold,
-      modifier = Modifier.padding(horizontal = BiliSizing.SearchVideoGridHorizontalPadding),
+      modifier = Modifier.padding(
+        start = BiliSizing.TvSafeAreaHorizontalPadding,
+        end = BiliSizing.TvSafeAreaHorizontalPadding,
+      ),
     )
     LazyRow(
       modifier = Modifier
-        .padding(horizontal = BiliSizing.SearchVideoGridHorizontalPadding)
+        .padding(
+          start = BiliSizing.TvSafeAreaHorizontalPadding,
+          end = BiliSizing.TvSafeAreaHorizontalPadding,
+        )
         .fillMaxWidth()
         .height(BiliSizing.HomeSectionTabHeight + BiliSpacing.Xs)
         .padding(BiliSpacing.Xs),
@@ -1017,10 +1168,11 @@ private fun SearchResultsHeader(
           selected = selected,
           modifier = Modifier.focusRequester(sortFocusRequesters.getValue(option.key)),
           onMoveLeftToNav = if (index == 0) onMoveLeftToNav else null,
+          onMoveUpToNav = onMoveLeftToNav,
           onMoveDownToResults = {
             runCatching {
               firstResultFocusRequester.requestFocus()
-            }.isSuccess
+            }.getOrDefault(false)
           },
           onSelected = {
             onOrderSelected(option.key)
@@ -1037,95 +1189,41 @@ private fun SearchSortButton(
   selected: Boolean,
   modifier: Modifier = Modifier,
   onMoveLeftToNav: (() -> Boolean)? = null,
+  onMoveUpToNav: () -> Boolean,
   onMoveDownToResults: () -> Boolean,
   onSelected: () -> Unit,
 ) {
-  var focused by remember { mutableStateOf(false) }
-  val performancePolicy = LocalBiliPerformancePolicy.current
-  val homeColors = LocalHomeColors.current
-  val shape = RoundedCornerShape(BiliRadius.Pill)
-  val targetBorderColor = if (focused) homeColors.accent else BiliColors.Transparent
-  val targetTextColor = when {
-    selected -> homeColors.accent
-    focused -> homeColors.textPrimary
-    else -> homeColors.textSecondary
-  }
-  val borderWidth = if (performancePolicy.motionEnabled) {
-    animateDpAsState(
-      targetValue = if (focused) BiliFocus.BorderWidth else BiliFocus.RestingBorderWidth,
-      animationSpec = androidx.compose.animation.core.tween(BiliMotion.FocusMs, easing = BiliMotion.FocusEasing),
-      label = "searchSortBorderWidth",
-    ).value
-  } else {
-    if (focused) BiliFocus.BorderWidth else BiliFocus.RestingBorderWidth
-  }
-  val borderColor = if (performancePolicy.motionEnabled) {
-    animateColorAsState(
-      targetValue = targetBorderColor,
-      animationSpec = androidx.compose.animation.core.tween(BiliMotion.FocusMs, easing = BiliMotion.FocusEasing),
-      label = "searchSortBorder",
-    ).value
-  } else {
-    targetBorderColor
-  }
-  val textColor = if (performancePolicy.motionEnabled) {
-    animateColorAsState(
-      targetValue = targetTextColor,
-      animationSpec = androidx.compose.animation.core.tween(BiliMotion.FocusMs, easing = BiliMotion.FocusEasing),
-      label = "searchSortText",
-    ).value
-  } else {
-    targetTextColor
-  }
-  val interactionSource = remember { MutableInteractionSource() }
-
-  Box(
-    modifier = modifier
-      .height(BiliSizing.HomeSectionTabHeight)
+  val colors = LocalHomeColors.current
+  BiliFocusableSurface(
+    modifier = modifier.height(BiliSizing.HomeSectionTabHeight)
       .widthIn(min = BiliSizing.HomeSectionTabCompactMinWidth)
-      .clip(shape)
-      .border(BorderStroke(borderWidth, borderColor), shape)
-      .onFocusChanged { focusState ->
-        focused = focusState.isFocused
-        if (focusState.isFocused && !selected) {
-          onSelected()
-        }
-      }
       .onPreviewKeyEvent { event ->
-        when {
-          event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft ->
-            if (onMoveLeftToNav != null) onMoveLeftToNav() else false
-          event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown -> onMoveDownToResults()
-          event.type == KeyEventType.KeyUp && event.key.isConfirmKey() -> {
-            onSelected()
-            true
-          }
+        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+        when (event.key) {
+          Key.DirectionLeft -> onMoveLeftToNav?.invoke() ?: false
+          Key.DirectionUp -> onMoveUpToNav()
+          Key.DirectionDown -> onMoveDownToResults()
           else -> false
         }
-      }
-      .focusable(interactionSource = interactionSource)
-      .clickable(
-        interactionSource = interactionSource,
-        indication = null,
-        onClick = onSelected,
-      )
-      .padding(horizontal = BiliSpacing.Sm),
-    contentAlignment = Alignment.Center,
+      },
+    scaleOnFocus = false,
+    shape = RoundedCornerShape(BiliRadius.Pill),
+    focusedBorderWidth = BiliFocus.NoBorderWidth,
+    restingBorderWidth = BiliFocus.NoBorderWidth,
+    focusedShadowColor = colors.textSecondary,
+    focusedBackgroundColor = colors.cardFocusedSurface,
+    restingBackgroundColor = if (selected) colors.cardSurface else BiliColors.Transparent,
+    onFocused = { if (!selected) onSelected() },
+    onClick = onSelected,
   ) {
-    Text(
-      text = stringResource(option.titleRes),
-      color = textColor,
-      fontSize = BiliTypography.HomeSectionTab,
-      lineHeight = BiliTypography.HomeSectionTabLineHeight,
-      fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium,
-      textAlign = TextAlign.Center,
-      maxLines = 1,
-      style = TextStyle(
-        platformStyle = PlatformTextStyle(includeFontPadding = false),
-      ),
-    )
+    Box(Modifier.fillMaxSize().padding(horizontal = BiliSpacing.Sm), contentAlignment = Alignment.Center) {
+      Text(stringResource(option.titleRes), color = LocalHomeColors.current.textPrimary,
+        fontSize = BiliTypography.BodySmall, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+        textAlign = TextAlign.Center, maxLines = 1)
+    }
   }
 }
+
 
 @Composable
 private fun SearchResultGrid(
@@ -1167,14 +1265,14 @@ private fun SearchResultGrid(
     onMoveUpFromFirstRow = {
       runCatching {
         selectedSortFocusRequester.requestFocus()
-      }.isSuccess
+      }.getOrDefault(false)
     },
     onBackKey = {
       onBackToKeyboard()
       true
     },
     onVideoSelected = onVideoSelected,
-    horizontalPadding = BiliSizing.SearchVideoGridHorizontalPadding,
+    horizontalPadding = BiliSizing.TvSafeAreaHorizontalPadding,
   )
 }
 

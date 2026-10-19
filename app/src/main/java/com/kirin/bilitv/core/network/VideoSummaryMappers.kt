@@ -6,6 +6,13 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
 internal object VideoSummaryMappers {
+  fun fromSeason(data: JsonObject): VideoSummary = VideoSummary(
+    bvid = "", title = data.string("title"), pic = fixPicUrl(data.string("cover")),
+    ownerName = data.obj("new_ep")?.string("index_show").orEmpty(), ownerFace = "", ownerMid = 0,
+    view = BiliNumberParser.toInt(data.obj("stat")?.get("view")), danmaku = 0,
+    duration = 0, pubdate = 0, badge = data.string("badge"), seasonId = data.long("season_id"),
+  )
+
   fun fromArchive(json: JsonObject): VideoSummary {
     val owner = json.obj("owner")
     val stat = json.obj("stat")
@@ -21,8 +28,13 @@ internal object VideoSummaryMappers {
       duration = BiliNumberParser.parseDuration(json["duration"]),
       pubdate = json.long("pubdate"),
       badge = filterBadge(json.string("badge")),
+      episodeId = episodeIdFromRedirect(json.string("redirect_url")),
     )
   }
+
+  // Bangumi episodes listed as archives only play through the PGC playurl; plain playurl returns -404.
+  fun episodeIdFromRedirect(url: String): Long =
+    EpisodeRedirectRegex.find(url)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
 
   fun fromDynamicItem(json: JsonObject): VideoSummary? {
     if (json["visible"]?.jsonPrimitive?.booleanOrNull == false) {
@@ -117,6 +129,28 @@ internal object VideoSummaryMappers {
       badge = filterBadge(json.string("badge")),
     )
   }
+  fun fromFavoriteMedia(json: JsonObject): VideoSummary {
+    val upper = json.obj("upper") ?: json.obj("owner")
+    val countInfo = json.obj("cnt_info") ?: json.obj("stat")
+    val bvid = json.string("bvid").ifBlank { json.string("bv_id") }
+    val cover = json.string("cover").ifBlank { json.string("pic") }
+    return VideoSummary(
+      bvid = bvid,
+      title = json.string("title"),
+      pic = fixPicUrl(cover),
+      ownerName = upper?.string("name").orEmpty(),
+      ownerFace = fixPicUrl(upper?.string("face").orEmpty()),
+      ownerMid = upper?.long("mid") ?: 0L,
+      view = BiliNumberParser.toInt(countInfo?.get("play") ?: countInfo?.get("view")),
+      danmaku = BiliNumberParser.toInt(countInfo?.get("danmaku")),
+      duration = BiliNumberParser.parseDuration(json["duration"]),
+      pubdate = json.long("pubtime").takeIf { it > 0L } ?: json.long("pubdate"),
+      badge = filterBadge(json.string("badge")),
+      cid = json.long("first_cid").takeIf { it > 0L } ?: json.long("cid"),
+      seasonId = json.obj("ogv")?.long("season_id") ?: 0L,
+    )
+  }
+
 
   private fun JsonObject.searchOwnerFace(): String {
     return string("upic")
@@ -125,7 +159,7 @@ internal object VideoSummaryMappers {
       .ifBlank { obj("owner")?.string("face").orEmpty() }
   }
 
-  private fun fixPicUrl(url: String): String {
+  fun fixPicUrl(url: String): String {
     return when {
       url.startsWith("//") -> "https:$url"
       url.startsWith("http://") -> "https://${url.removePrefix("http://")}"
@@ -133,8 +167,16 @@ internal object VideoSummaryMappers {
     }
   }
 
-  private fun stripHtmlTags(text: String): String {
-    return text.replace(HtmlTagRegex, "")
+  // Search titles arrive as HTML: highlight tags plus escaped entities such as &amp; and &#39;.
+  fun stripHtmlTags(text: String): String {
+    return text.replace(HtmlTagRegex, "").replace(HtmlEntityRegex) { match ->
+      val entity = match.groupValues[1]
+      when {
+        entity.startsWith("#x", ignoreCase = true) -> entity.drop(2).toIntOrNull(16)?.let { String(Character.toChars(it)) }
+        entity.startsWith("#") -> entity.drop(1).toIntOrNull()?.let { String(Character.toChars(it)) }
+        else -> NamedHtmlEntities[entity]
+      } ?: match.value
+    }
   }
 
   private fun filterBadge(badge: String): String {
@@ -142,4 +184,7 @@ internal object VideoSummaryMappers {
   }
 
   private val HtmlTagRegex = Regex("<[^>]*>")
+  private val HtmlEntityRegex = Regex("&(#[xX]?[0-9a-fA-F]+|[a-zA-Z]+);")
+  private val NamedHtmlEntities = mapOf("amp" to "&", "lt" to "<", "gt" to ">", "quot" to "\"", "apos" to "'", "nbsp" to " ")
+  private val EpisodeRedirectRegex = Regex("/bangumi/play/ep(\\d+)")
 }

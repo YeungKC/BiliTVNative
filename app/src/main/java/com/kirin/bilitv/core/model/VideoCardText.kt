@@ -20,14 +20,14 @@ fun VideoSummary.pubdateText(
   relativeText: VideoCardRelativeText,
   nowMillis: Long = System.currentTimeMillis(),
 ): String {
-  return pubdate.formatRelativePublishTime(relativeText, nowMillis)
+  return pubdate.formatRelativeTime(relativeText, nowMillis)
 }
 
 fun VideoSummary.viewAtText(
   relativeText: VideoCardRelativeText,
   nowMillis: Long = System.currentTimeMillis(),
 ): String {
-  val viewedAt = viewAt.formatRelativePublishTime(relativeText, nowMillis)
+  val viewedAt = viewAt.formatRelativeTime(relativeText, nowMillis)
   return if (viewedAt.isBlank()) "" else relativeText.viewedSuffixFormat.formatWithLocale(viewedAt)
 }
 
@@ -82,7 +82,7 @@ fun Int.formatDurationSeconds(): String {
   }
 }
 
-private fun Long.formatRelativePublishTime(
+fun Long.formatRelativeTime(
   relativeText: VideoCardRelativeText,
   nowMillis: Long,
 ): String {

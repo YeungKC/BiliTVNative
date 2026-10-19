@@ -10,11 +10,14 @@ import androidx.compose.ui.focus.FocusRequester
 @Stable
 internal class AppShellFocusState {
   val accountFocusRequester = FocusRequester()
+  val accountContentFocusRequester = FocusRequester()
   val navFocusRequesters = AppDestination.entries.associateWith { FocusRequester() }
   val contentFocusRequester = FocusRequester()
   val searchFocusRequester = FocusRequester()
   val dynamicFocusRequester = FocusRequester()
   val historyFocusRequester = FocusRequester()
+  val watchLaterFocusRequester = FocusRequester()
+  val favoriteFocusRequester = FocusRequester()
   val settingsFocusRequester = FocusRequester()
 
   var playbackFocusRestoreDestination by mutableStateOf<AppDestination?>(null)
@@ -32,10 +35,16 @@ internal class AppShellFocusState {
     return runCatching {
       when (destination) {
         AppDestination.Recommend -> contentFocusRequester.requestFocus()
+        AppDestination.Hot -> contentFocusRequester.requestFocus()
+        AppDestination.Live -> contentFocusRequester.requestFocus()
+        AppDestination.Ranking -> contentFocusRequester.requestFocus()
         AppDestination.Search -> searchFocusRequester.requestFocus()
         AppDestination.Dynamic -> dynamicFocusRequester.requestFocus()
         AppDestination.History -> historyFocusRequester.requestFocus()
+        AppDestination.WatchLater -> watchLaterFocusRequester.requestFocus()
+        AppDestination.Favorite -> favoriteFocusRequester.requestFocus()
         AppDestination.Settings -> settingsFocusRequester.requestFocus()
+        else -> contentFocusRequester.requestFocus()
       }
     }.getOrDefault(false)
   }
@@ -78,6 +87,13 @@ internal class AppShellFocusState {
   }
 
   private fun AppDestination.usesGridFocusRestore(): Boolean {
-    return this == AppDestination.Recommend || this == AppDestination.Dynamic || this == AppDestination.History
+    return this == AppDestination.Recommend ||
+      this == AppDestination.Hot ||
+      this == AppDestination.Ranking ||
+      this == AppDestination.Live ||
+      this == AppDestination.Dynamic ||
+      this == AppDestination.History ||
+      this == AppDestination.WatchLater ||
+      this == AppDestination.Favorite
   }
 }
