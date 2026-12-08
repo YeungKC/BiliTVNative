@@ -222,6 +222,8 @@
     <string name="player_settings_quality">畫質</string>
     <string name="player_settings_danmaku">彈幕設定</string>
     <string name="player_settings_speed">倍速播放</string>
+    <string name="player_settings_rotation">畫面旋轉</string>
+    <string name="player_rotation_degrees">%1$d°</string>
     <string name="player_settings_danmaku_toggle">彈幕開關</string>
     <string name="player_settings_danmaku_opacity">彈幕透明度</string>
     <string name="player_settings_danmaku_font_size">彈幕字體大小</string>

@@ -228,6 +228,8 @@
     <string name="player_settings_quality">&#x753B;&#x8D28;</string>
     <string name="player_settings_danmaku">&#x5F39;&#x5E55;&#x8BBE;&#x7F6E;</string>
     <string name="player_settings_speed">&#x500D;&#x901F;&#x64AD;&#x653E;</string>
+    <string name="player_settings_rotation">&#x753B;&#x9762;&#x65CB;&#x8F6C;</string>
+    <string name="player_rotation_degrees">%1$d&#x00B0;</string>
     <string name="player_settings_danmaku_toggle">&#x5F39;&#x5E55;&#x5F00;&#x5173;</string>
     <string name="player_settings_danmaku_opacity">&#x5F39;&#x5E55;&#x900F;&#x660E;&#x5EA6;</string>
     <string name="player_settings_danmaku_font_size">&#x5F39;&#x5E55;&#x5B57;&#x4F53;&#x5927;&#x5C0F;</string>

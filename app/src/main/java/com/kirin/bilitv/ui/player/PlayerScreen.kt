@@ -98,6 +98,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.dash.DashMediaSource
@@ -243,6 +244,7 @@ fun PlayerScreen(
   val storedDanmakuSettings by danmakuSettingsStore.settings.collectAsState(initial = DanmakuSettings())
   var danmakuSettings by remember { mutableStateOf(DanmakuSettings()) }
   var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+  var videoRotationDegrees by remember { mutableIntStateOf(0) }
   val previewPositionState = remember { mutableStateOf<Long?>(null) }
   var previewPositionMs by previewPositionState
   // Composition reads use this flag, so each seek step only recomposes the seek preview, not the whole player.
@@ -272,6 +274,7 @@ fun PlayerScreen(
       .build()
   }
   var playerView by remember { mutableStateOf<PlayerView?>(null) }
+  var videoSurfaceHost by remember { mutableStateOf<PlayerVideoSurfaceHost?>(null) }
   val playbackWakeLock = remember(context) {
     context.applicationContext.createPlayerWakeLock()
   }
@@ -637,12 +640,14 @@ fun PlayerScreen(
       PlayerPanel.Main -> when (previousPanel) {
         PlayerPanel.Danmaku -> 1
         PlayerPanel.Speed -> 2
+        PlayerPanel.Rotation -> 3
         else -> 0
       }
       PlayerPanel.Quality -> selectedQuality?.let { quality ->
         (playerState as? PlayerScreenState.Ready)?.info?.qualities?.indexOfFirst { it.id == quality.id }
       }?.takeIf { it >= 0 } ?: 0
       PlayerPanel.Speed -> PlayerSpeedOptions.indexOf(playbackSpeed).takeIf { it >= 0 } ?: 2
+      PlayerPanel.Rotation -> PlayerRotationOptions.indexOf(videoRotationDegrees).takeIf { it >= 0 } ?: 0
       PlayerPanel.Episodes -> metadata?.pages
         ?.indexOfFirst { episode -> episode.cid == displayRequest.cid }
         ?.takeIf { it >= 0 } ?: 0
@@ -697,7 +702,7 @@ fun PlayerScreen(
         previewPositionMs = null
         overlayFocusStateHolder.focusProgress()
       }
-      activePanel == PlayerPanel.Quality || activePanel == PlayerPanel.Danmaku || activePanel == PlayerPanel.Speed -> openPanel(PlayerPanel.Main)
+      activePanel == PlayerPanel.Quality || activePanel == PlayerPanel.Danmaku || activePanel == PlayerPanel.Speed || activePanel == PlayerPanel.Rotation -> openPanel(PlayerPanel.Main)
       activePanel != PlayerPanel.None -> openPanel(PlayerPanel.None)
       controlsVisible -> controlsVisible = false
       touchMode -> exitPlayer()
@@ -727,6 +732,7 @@ fun PlayerScreen(
 	    resetOnlineCountPolling()
 	    if (nextRequest.bvid != displayRequest.bvid) playerSidePanelStateHolder.clearVideos()
 	    activePanel = PlayerPanel.None
+	    videoRotationDegrees = 0
 	    overlayFocusStateHolder.clearProgressFocus()
 	    previewPositionMs = null
 	    playerCompletionCoordinator.clearReported()
@@ -805,10 +811,11 @@ fun PlayerScreen(
   fun panelItemCount(): Int {
     val info = (playerState as? PlayerScreenState.Ready)?.info
     return when (activePanel) {
-      PlayerPanel.Main -> 3
+      PlayerPanel.Main -> 4
       PlayerPanel.Quality -> info?.qualities?.size?.coerceAtLeast(1) ?: 1
       PlayerPanel.Danmaku -> 7
       PlayerPanel.Speed -> PlayerSpeedOptions.size
+      PlayerPanel.Rotation -> PlayerRotationOptions.size
       PlayerPanel.Episodes -> metadata?.pages?.size ?: 0
       PlayerPanel.RelatedVideos -> if (sidePanelLoading) 0 else sidePanelVideos.size
       PlayerPanel.Interaction, PlayerPanel.Comments, PlayerPanel.UpSpace -> 0
@@ -830,6 +837,7 @@ fun PlayerScreen(
         0 -> openPanel(PlayerPanel.Quality)
         1 -> openPanel(PlayerPanel.Danmaku)
         2 -> openPanel(PlayerPanel.Speed)
+        3 -> openPanel(PlayerPanel.Rotation)
       }
       PlayerPanel.Quality -> {
         val quality = info.qualities.getOrNull(focusedPanelIndex) ?: return
@@ -850,6 +858,9 @@ fun PlayerScreen(
       PlayerPanel.Speed -> {
         playbackSpeed = PlayerSpeedOptions.getOrNull(focusedPanelIndex) ?: playbackSpeed
         player.setPlaybackSpeed(playbackSpeed)
+      }
+      PlayerPanel.Rotation -> {
+        videoRotationDegrees = PlayerRotationOptions.getOrNull(focusedPanelIndex) ?: videoRotationDegrees
       }
       PlayerPanel.Episodes -> {
         val episode = metadata?.pages?.getOrNull(focusedPanelIndex) ?: return
@@ -967,6 +978,7 @@ fun PlayerScreen(
       PlayerPanel.Comments -> openPanel(PlayerPanel.Comments)
       PlayerPanel.Quality,
       PlayerPanel.Speed,
+      PlayerPanel.Rotation,
       PlayerPanel.None -> Unit
     }
   }
@@ -1050,9 +1062,14 @@ fun PlayerScreen(
           latestReportPlaybackCompleted.value()
         }
       }
+
+      override fun onVideoSizeChanged(videoSize: VideoSize) {
+        videoSurfaceHost?.updateVideoSize(videoSize)
+      }
     }
     player.addListener(listener)
     onDispose {
+      videoSurfaceHost?.release()
       player.removeListener(listener)
       player.release()
     }
@@ -1366,7 +1383,8 @@ fun PlayerScreen(
               activePanel != PlayerPanel.None -> {
                 when (activePanel) {
                   PlayerPanel.Quality,
-                  PlayerPanel.Speed -> openPanel(PlayerPanel.Main)
+                  PlayerPanel.Speed,
+                  PlayerPanel.Rotation -> openPanel(PlayerPanel.Main)
                   PlayerPanel.Danmaku -> {
                     if (!adjustFocusedDanmakuSetting(-1)) {
                       openPanel(PlayerPanel.Main)
@@ -1433,19 +1451,23 @@ fun PlayerScreen(
   ) {
     AndroidView(
       factory = { viewContext ->
-        PlayerView(viewContext).apply {
-          useController = false
-          keepScreenOn = true
-          resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-          setShutterBackgroundColor(android.graphics.Color.BLACK)
-          this.player = player
-          playerView = this
+        PlayerVideoSurfaceHost(viewContext).apply {
+          bind(player, videoRotationDegrees)
+          videoSurfaceHost = this
+          playerView = this.playerView
         }
       },
-      update = { view ->
-        view.keepScreenOn = true
-        view.player = player
-        playerView = view
+      update = { host ->
+        host.bind(player, videoRotationDegrees)
+        videoSurfaceHost = host
+        playerView = host.playerView
+      },
+      onRelease = { host ->
+        host.release()
+        if (videoSurfaceHost === host) {
+          videoSurfaceHost = null
+          playerView = null
+        }
       },
       modifier = Modifier.fillMaxSize(),
     )
@@ -1600,6 +1622,7 @@ fun PlayerScreen(
           focusedPanelIndex = focusedPanelIndex,
           playbackSpeed = playbackSpeed,
           danmakuSettings = danmakuSettings,
+          videoRotationDegrees = videoRotationDegrees,
           durationState = playbackDurationState,
           previewPositionState = previewPositionState,
           previewDeltaMs = if (touchGestureSeekActive) touchGestureSeekDeltaMs else null,

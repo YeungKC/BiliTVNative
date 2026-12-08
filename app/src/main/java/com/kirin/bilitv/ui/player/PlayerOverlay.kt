@@ -131,6 +131,7 @@ internal enum class PlayerPanel {
   Quality,
   Danmaku,
   Speed,
+  Rotation,
   Episodes,
   UpSpace,
   RelatedVideos,
@@ -231,6 +232,7 @@ internal fun BoxScope.PlayerSharedOverlay(
   focusedPanelIndex: Int,
   playbackSpeed: Float,
   danmakuSettings: DanmakuSettings,
+  videoRotationDegrees: Int = 0,
   durationState: State<Long>,
   previewPositionState: State<Long?>,
   previewDeltaMs: Long? = null,
@@ -292,12 +294,14 @@ internal fun BoxScope.PlayerSharedOverlay(
       PlayerPanel.Main,
       PlayerPanel.Quality,
       PlayerPanel.Danmaku,
-      PlayerPanel.Speed -> PlayerSettingsPanel(
+      PlayerPanel.Speed,
+      PlayerPanel.Rotation -> PlayerSettingsPanel(
         activePanel = activePanel,
         focusedIndex = focusedPanelIndex,
         info = info,
         currentCodecText = currentCodecText,
         playbackSpeed = playbackSpeed,
+        videoRotationDegrees = videoRotationDegrees,
         danmakuSettings = danmakuSettings,
         onRowClick = onSettingsRowClick,
         onRowAdjust = onSettingsRowAdjust,
@@ -1431,6 +1435,7 @@ private fun PlayerSettingsPanel(
   info: PlaybackInfo,
   currentCodecText: String,
   playbackSpeed: Float,
+  videoRotationDegrees: Int,
   danmakuSettings: DanmakuSettings,
   onRowClick: ((Int) -> Unit)? = null,
   onRowAdjust: ((Int, Int) -> Unit)? = null,
@@ -1516,6 +1521,16 @@ private fun PlayerSettingsPanel(
               onClick = onRowClick?.let { click -> { click(2) } },
             )
           }
+          item(key = "rotation") {
+            SettingsRow(
+              iconRes = R.drawable.ic_player_rotate,
+              title = stringResource(R.string.player_settings_rotation),
+              value = videoRotationDegrees.rotationText(),
+              focused = focusedIndex == 3,
+              trailingChevron = true,
+              onClick = onRowClick?.let { click -> { click(3) } },
+            )
+          }
         }
         PlayerPanel.Quality -> {
           val qualities = info.qualities.ifEmpty { listOf(info.selectedQuality) }
@@ -1561,6 +1576,19 @@ private fun PlayerSettingsPanel(
             )
           }
         }
+        PlayerPanel.Rotation -> {
+          itemsIndexed(PlayerRotationOptions) { index, degrees ->
+            val selected = degrees == videoRotationDegrees
+            SettingsRow(
+              iconRes = R.drawable.ic_player_rotate,
+              title = degrees.rotationText(),
+              value = if (selected) stringResource(R.string.player_value_current) else "",
+              focused = focusedIndex == index,
+              trailingCheck = selected,
+              onClick = onRowClick?.let { click -> { click(index) } },
+            )
+          }
+        }
         PlayerPanel.Episodes,
         PlayerPanel.UpSpace,
         PlayerPanel.RelatedVideos,
@@ -1574,10 +1602,11 @@ private fun PlayerSettingsPanel(
 
 private fun PlayerPanel.settingsRowCount(info: PlaybackInfo): Int {
   return when (this) {
-    PlayerPanel.Main -> 3
+    PlayerPanel.Main -> 4
     PlayerPanel.Quality -> info.qualities.size.coerceAtLeast(1)
     PlayerPanel.Danmaku -> DanmakuSettingsRowCount
     PlayerPanel.Speed -> PlayerSpeedOptions.size
+    PlayerPanel.Rotation -> PlayerRotationOptions.size
     PlayerPanel.Episodes,
     PlayerPanel.UpSpace,
     PlayerPanel.RelatedVideos,
@@ -1929,6 +1958,7 @@ private val PlayerPanel.titleRes: Int
     PlayerPanel.Quality -> R.string.player_settings_quality
     PlayerPanel.Danmaku -> R.string.player_settings_danmaku
     PlayerPanel.Speed -> R.string.player_settings_speed
+    PlayerPanel.Rotation -> R.string.player_settings_rotation
     PlayerPanel.Episodes -> R.string.player_panel_episodes
     PlayerPanel.UpSpace -> R.string.player_panel_up_videos
     PlayerPanel.RelatedVideos -> R.string.player_panel_related_videos
@@ -2002,7 +2032,13 @@ internal fun Long.toPlayerTime(): String {
   }
 }
 
+@Composable
+private fun Int.rotationText(): String {
+  return stringResource(R.string.player_rotation_degrees, this)
+}
+
 internal val PlayerSpeedOptions = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+internal val PlayerRotationOptions = listOf(0, 90, 180, 270)
 
 
 private const val DanmakuSettingsRowCount = 7

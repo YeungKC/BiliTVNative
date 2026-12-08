@@ -36,6 +36,7 @@
 | P32-14 | 排行榜返回 detail 后整页刷新 | Done | 原因：`usesGridFocusRestore()` 漏了 Ranking，返回时恢复 key 为 0，页面按切页处理并在“切换时自动刷新”开启时重新加载；另外排行榜、收藏、稍后再看把恢复 key 作为 LaunchedEffect 的 key，焦点恢复完成后 key 归零会再触发一次刷新，改为进入时读取一次（同 `UserVideoFeedScreen`）。新增 `AppShellFocusStateTest`。实机：返回后封面直接显示、无骨架，焦点回到原卡片 |
 | P32-15 | loading 骨架错位叠影 | Done | `VideoGridSkeleton` 的 `Column` 高度受限，第二行起被压缩并居中，半透明骨架互相叠加，加载完成时整页跳动。改为高度不受限并裁剪。实机录屏：骨架行距与真实 grid 一致，无叠影 |
 | P32-16 | 排行榜分类与 grid 间距 | Done | 排行榜 grid 顶部间距原为 0dp，第一行聚焦放大后贴住分类 chip；改用首页同款 `HomeVideoGridTopPadding`。实机截图确认 |
+| P32-17 | 播放器画面旋转 | Done | 播放器「播放设置」新增「画面旋转」子菜单（0°/90°/180°/270°），仅旋转当前视频画面，切视频或退出重置为 0°。0° 维持默认 `SurfaceView` 路径，非 0° 切换 `TextureView` 按等比 FIT 矩阵旋转适配。新增 `VideoRotationTransformTest`（5 项），`:app:testDebugUnitTest` 与 `:app:assembleDebug` 通过；已覆盖安装 debug 包到电视 `192.168.3.10:5555`（`Smart_TV_Pro`）并启动 |
 
 P32 验收：38 项 JVM 单测通过；46 项设备 instrumentation 通过（覆盖安装 debug 与 androidTest APK 后 `am instrument` 手动执行，期间临时关闭屏保并常亮，结束后恢复）；修复视频卡在 measure 中订阅共享宽度状态、不同宽度卡片互相重测导致界面永不空闲的问题；页面静止时仍有约 40 次/秒、每次约 0.2ms 的空帧，来源未定位，记为观察项；release armeabi-v7a 覆盖安装并 `speed-profile` 编译；临时组合追踪依赖与 `profileable` 已移除。
 
